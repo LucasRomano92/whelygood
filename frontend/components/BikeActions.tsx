@@ -209,7 +209,7 @@ export default function BikeActions({ bikeId, category }: Props) {
             Pick up your bike directly from Wheely Good in Byron Bay.
           </p>
           <p className="mt-2 break-words font-semibold text-white">
-            Unit 1/122 Bangalow Rd, Byron Bay NSW
+            88-94 Centennial Cct, Byron Bay NSW 2481
           </p>
         </div>
       )}
