@@ -41,7 +41,62 @@ const bookingSchema = new mongoose.Schema(
       default: "",
       index: true,
     },
+stripeCustomerId: {
+  type: String,
+  default: "",
+},
 
+stripePaymentMethodId: {
+  type: String,
+  default: "",
+},
+
+bondPaymentIntentId: {
+  type: String,
+  default: "",
+},
+
+bondAmount: {
+  type: Number,
+  default: 400,
+},
+
+bondCapturedAmount: {
+  type: Number,
+  default: 0,
+},
+
+bondStatus: {
+  type: String,
+  enum: [
+    "not_authorized",
+    "authorized",
+    "captured",
+    "released",
+    "failed",
+  ],
+  default: "not_authorized",
+},
+
+bondAuthorizedAt: {
+  type: Date,
+  default: null,
+},
+
+bondCapturedAt: {
+  type: Date,
+  default: null,
+},
+
+bondReleasedAt: {
+  type: Date,
+  default: null,
+},
+
+bondFailureReason: {
+  type: String,
+  default: "",
+},
     paymentStatus: {
       type: String,
       enum: ["pending", "paid", "failed", "cancelled"],
@@ -72,6 +127,21 @@ const bookingSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    deliveryMethod: {
+  type: String,
+  enum: ["pickup", "delivery"],
+  default: "pickup",
+},
+
+deliveryAddress: {
+  type: String,
+  default: "",
+  trim: true,
+},
+termsAccepted: {
+  type: Boolean,
+  default: false,
+},
 
     items: {
       type: [bookingItemSchema],
@@ -92,10 +162,24 @@ const bookingSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    returnTime: {
+  type: String,
+  default: "",
+},
+duration: {
+  type: String,
+  default: "",
+},
+
+rentalType: {
+  type: String,
+  enum: ["5hours", "days"],
+  default: "days",
+},
 
     pickupLocation: {
       type: String,
-      default: "Unit 1/122 Bangalow Rd",
+      default: "88-94 Centennial Cct, Byron Bay NSW 2481",
     },
 
     totalDays: {
@@ -112,6 +196,25 @@ const bookingSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    childSeat: {
+  type: Boolean,
+  default: false,
+},
+
+childSeatPrice: {
+  type: Number,
+  default: 0,
+},
+
+rearBasket: {
+  type: Boolean,
+  default: false,
+},
+
+rearBasketPrice: {
+  type: Number,
+  default: 0,
+},
 
     amountTotal: {
       type: Number,

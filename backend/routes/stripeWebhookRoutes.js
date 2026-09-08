@@ -33,8 +33,22 @@ router.post(
 
     if (event.type === "checkout.session.completed") {
       const session = await stripe.checkout.sessions.retrieve(
-        event.data.object.id
-      );
+  event.data.object.id,
+  {
+    expand: ["payment_intent.payment_method"],
+  }
+);
+const paymentIntent = session.payment_intent;
+
+const stripeCustomerId =
+  typeof session.customer === "string"
+    ? session.customer
+    : session.customer?.id || "";
+
+const stripePaymentMethodId =
+  typeof paymentIntent?.payment_method === "string"
+    ? paymentIntent.payment_method
+    : paymentIntent?.payment_method?.id || "";
 
       const metadata = session.metadata || {};
       const email = session.customer_details?.email || metadata.customerEmail;
@@ -90,23 +104,36 @@ try {
 
           const booking = await Booking.create({
             stripeSessionId: session.id,
+            stripeCustomerId,
+stripePaymentMethodId,
             paymentStatus: "paid",
             status: "confirmed",
 
             customerName: metadata.customerName || name,
-            customerEmail: metadata.customerEmail || email,
-            customerPhone: metadata.customerPhone || "",
-            notes: metadata.notes || "",
+customerEmail: metadata.customerEmail || email,
+customerPhone: metadata.customerPhone || "",
+
+deliveryMethod: metadata.deliveryMethod || "pickup",
+deliveryAddress: metadata.deliveryAddress || "",
+termsAccepted: metadata.termsAccepted === "true",
+
+notes: metadata.notes || "",
 
             items,
+startDate: metadata.startDate,
+endDate: metadata.endDate,
 
-            startDate: metadata.startDate,
-            endDate: metadata.endDate,
-           pickupTime: metadata.pickupTime || "",
+pickupTime: metadata.pickupTime || "",
+returnTime: metadata.returnTime || "",
+
+duration: metadata.duration || "",
+rentalType: metadata.rentalType || "days",
+
 pickupLocation:
-  metadata.pickupLocation || "Unit 1/122 Bangalow Rd, Byron Bay NSW",
+  metadata.pickupLocation ||
+  "88-94 Centennial Cct, Byron Bay NSW 2481",
 
-totalDays: Number(metadata.totalDays),
+totalDays: Number(metadata.totalDays || 0),
 
 surfboardRack: metadata.surfboardRack === "true",
 childSeat: metadata.childSeat === "true",
@@ -119,15 +146,9 @@ rearBasketPrice: Number(metadata.rearBasketPrice || 0),
 amountTotal: total,
           });
 
-          for (const item of items) {
-            const bike = await Bike.findById(item.bikeId);
-
-            bike.stock = Math.max(0, Number(bike.stock) - Number(item.quantity));
-            await bike.save();
-          }
+          
 
           console.log("✅ BOOKING SAVED IN DB");
-          console.log("✅ STOCK UPDATED");
 
           const itemsHtml = booking.items
             .map(
@@ -147,6 +168,36 @@ amountTotal: total,
   <p><strong>Child Seat:</strong> ${booking.childSeat ? `Yes - $${booking.childSeatPrice}` : "No"}</p>
   <p><strong>Rear Basket:</strong> ${booking.rearBasket ? `Yes - $${booking.rearBasketPrice}` : "No"}</p>
 `;
+const bookingDeliveryInfoHtml =
+  booking.deliveryMethod === "delivery"
+    ? `
+      <h3>🚚 Free Delivery</h3>
+
+      <p>
+        <strong>Delivery Address:</strong><br/>
+        ${
+          booking.deliveryAddress
+            ? booking.deliveryAddress
+            : "To be confirmed — we'll contact you closer to your rental date."
+        }
+      </p>
+
+      <p>
+        Our team will contact you to confirm the delivery details and time.
+      </p>
+    `
+    : `
+      <h3>📍 Self Pick-Up & Return</h3>
+
+      <p>
+        <strong>Location:</strong><br/>
+        ${booking.pickupLocation}
+      </p>
+
+      <p>
+        We'll send you simple step-by-step instructions with the access and collection details for your e-bike.
+      </p>
+    `;
 
           try {
             await resend.emails.send({
@@ -168,17 +219,12 @@ amountTotal: total,
                 <p><strong>Dates:</strong> ${booking.startDate} → ${booking.endDate}</p>
                 <p><strong>Pickup time:</strong> ${booking.pickupTime || "-"}</p>
 
-                <h3>Pickup Information</h3>
+               ${bookingDeliveryInfoHtml}
 
-                <p>
-                  <strong>Pickup Address:</strong><br/>
-${booking.pickupLocation}
-                </p>
-
-                <p>
-                  <strong>Security Bond:</strong><br/>
-                  $400 AUD refundable bond per bike to be collected at pickup.
-                </p>
+<p>
+  <strong>Security Bond:</strong><br/>
+  $400 AUD refundable security bond per booking.
+</p>
 
                 <p><strong>Total days:</strong> ${booking.totalDays}</p>
                 <p><strong>Total paid:</strong> $${booking.amountTotal} ${currency}</p>
@@ -212,28 +258,21 @@ ${booking.pickupLocation}
                 <p><strong>Total days:</strong> ${booking.totalDays}</p>
                 <p><strong>Total paid:</strong> $${booking.amountTotal} ${currency}</p>
 
-                <h3>Pickup Information</h3>
+                ${bookingDeliveryInfoHtml}
 
-                <p>
-                 <strong>Pickup Address:</strong><br/>
-${booking.pickupLocation}
-                </p>
+<h3>Security Bond</h3>
 
-                <p>
-                  Your bikes will be ready for collection at the selected pickup time.
-                </p>
+<p>
+  A refundable <strong>$400 AUD security bond per booking</strong> will be temporarily authorised on the payment card used for the rental.
+</p>
 
-                <p>
-                  A refundable <strong>$400 AUD security bond per bike</strong> will be collected upon pickup.
-                </p>
+<p>
+  This is not an additional rental charge and will be released after the e-bike(s) and included accessories are returned and inspected, provided there is no damage, loss, theft, missing items or other outstanding charges.
+</p>
 
-                <p>
-                  Please bring a valid photo ID when collecting your bikes.
-                </p>
-
-                <p>
-                  The bond will be fully refunded when the bikes are returned in the same condition.
-                </p>
+<p>
+  Please make sure your mobile number is correct, as important access, delivery or collection details may be sent by SMS.
+</p>
 
                 <br/>
 

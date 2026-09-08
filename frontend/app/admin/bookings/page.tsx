@@ -5,19 +5,47 @@ import { useRouter } from "next/navigation";
 
 type Booking = {
   _id: string;
+
   stripeSessionId?: string;
+  stripeCustomerId?: string;
+  stripePaymentMethodId?: string;
+
+  bondPaymentIntentId?: string;
+  bondAmount?: number;
+  bondCapturedAmount?: number;
+
+  bondStatus?:
+    | "not_authorized"
+    | "authorized"
+    | "captured"
+    | "released"
+    | "failed";
+
+  bondAuthorizedAt?: string;
+  bondCapturedAt?: string;
+  bondReleasedAt?: string;
+  bondFailureReason?: string;
+
   paymentStatus: "pending" | "paid" | "failed" | "cancelled";
   status: "confirmed" | "cancelled" | "completed";
+
   customerName: string;
   customerEmail: string;
   customerPhone: string;
+
+  deliveryMethod?: "pickup" | "delivery";
+  deliveryAddress?: string;
+  termsAccepted?: boolean;
+
   bikeName: string;
   startDate: string;
   endDate: string;
+
   totalDays: number;
   quantity: number;
   pricePerDay: number;
   amountTotal: number;
+
   currency: string;
   notes?: string;
   createdAt: string;
@@ -28,6 +56,7 @@ export default function AdminBookingsPage() {
 
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [loading, setLoading] = useState(true);
+  const [bondLoadingId, setBondLoadingId] = useState<string | null>(null);
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -63,7 +92,48 @@ export default function AdminBookingsPage() {
 
     fetchBookings();
   }, []);
+const authorizeBond = async (bookingId: string) => {
+  try {
+    setBondLoadingId(bookingId);
 
+    const token = localStorage.getItem("token");
+
+    const res = await fetch(
+      `${process.env.NEXT_PUBLIC_API_URL}/booking/${bookingId}/bond/authorize`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data.message || "Could not authorize security bond");
+    }
+
+    setBookings((currentBookings) =>
+      currentBookings.map((booking) =>
+        booking._id === bookingId ? data.booking : booking
+      )
+    );
+
+    alert("Security bond authorized successfully");
+  } catch (error) {
+    console.error("Bond authorization error:", error);
+
+    alert(
+      error instanceof Error
+        ? error.message
+        : "Could not authorize security bond"
+    );
+  } finally {
+    setBondLoadingId(null);
+  }
+};
   return (
     <main className="relative min-h-screen bg-black px-4 py-24 text-white sm:px-6">
       <div className="mx-auto max-w-6xl">
@@ -163,7 +233,66 @@ export default function AdminBookingsPage() {
                     {new Date(booking.createdAt).toLocaleString()}
                   </p>
                 </div>
+<div className="mt-5 rounded-xl border border-white/10 bg-black/30 p-4">
+  <p className="mb-3 font-semibold text-white">
+    Delivery Details
+  </p>
 
+  <div className="space-y-2 text-sm text-white/70">
+    <p>
+      <span className="text-white">Method:</span>{" "}
+      {booking.deliveryMethod === "delivery"
+        ? "🚚 Free Delivery"
+        : "📍 Self Pick-Up & Return"}
+    </p>
+
+    {booking.deliveryMethod === "delivery" && (
+      <p>
+        <span className="text-white">Delivery Address:</span>{" "}
+        {booking.deliveryAddress?.trim()
+          ? booking.deliveryAddress
+          : "To be confirmed"}
+      </p>
+    )}
+
+    <p>
+      <span className="text-white">Rental Terms Accepted:</span>{" "}
+      {booking.termsAccepted ? "✅ Yes" : "❌ No"}
+    </p>
+  </div>
+</div>
+<div className="mt-5 rounded-xl border border-white/10 bg-black/30 p-4">
+  <p className="mb-3 font-semibold text-white">
+    Security Bond
+  </p>
+
+  <div className="space-y-3 text-sm text-white/70">
+    <p>
+      <span className="text-white">Amount:</span>{" "}
+      ${booking.bondAmount ?? 400} AUD
+    </p>
+
+    <p>
+      <span className="text-white">Status:</span>{" "}
+      {booking.bondStatus || "not_authorized"}
+    </p>
+
+    {(booking.bondStatus === "not_authorized" ||
+      !booking.bondStatus) &&
+      booking.paymentStatus === "paid" && (
+        <button
+          type="button"
+          disabled={bondLoadingId === booking._id}
+          onClick={() => authorizeBond(booking._id)}
+          className="rounded-full bg-white px-5 py-2 font-semibold text-black disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {bondLoadingId === booking._id
+            ? "Authorizing..."
+            : "Authorize $400 Bond"}
+        </button>
+      )}
+  </div>
+</div>
                 {booking.notes && (
                   <p className="mt-4 text-sm text-white/60">
                     <span className="text-white">Notes:</span> {booking.notes}

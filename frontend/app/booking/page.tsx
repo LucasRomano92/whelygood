@@ -41,6 +41,8 @@ function BookingContent() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [step, setStep] = useState(1);
   const [loadingPayment, setLoadingPayment] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
+const [termsOpen, setTermsOpen] = useState(false);
 
   const RACK_PRICES: Record<number, number> = {
     1: 15,
@@ -56,12 +58,14 @@ function BookingContent() {
  const [form, setForm] = useState({
   name: "",
   email: "",
+  deliveryAddress: "",
   phone: "",
   bikeId: "",
 
-  pickupLocation: "Unit 1/122 Bangalow Rd, Byron Bay NSW",
+pickupLocation: "88-94 Centennial Cct, Byron Bay NSW 2481",
+deliveryMethod: "pickup",
 
-  startDate: "",
+startDate: "",
   pickupTime: "",
   duration: "1",
 
@@ -72,26 +76,44 @@ function BookingContent() {
   notes: "",
 });
 
-  const durationNumber = Number(form.duration);
+  const durationNumber =
+  form.duration === "5hours" ? 0 : Number(form.duration);
+  const isMultipleDays =
+  form.duration !== "5hours" && Number(form.duration) >= 2;
+  useEffect(() => {
+  if (!isMultipleDays && form.deliveryMethod === "delivery") {
+    setForm((prev) => ({
+      ...prev,
+      deliveryMethod: "pickup",
+      deliveryAddress: "",
+    }));
+  }
+}, [form.duration, form.deliveryMethod, isMultipleDays]);
 
-  const getBikeRentalPrice = (bike: Bike, duration: number) => {
-    if (duration === 1) return bike.rentalPrices?.day1 ?? bike.price ?? 0;
-    if (duration === 2) return bike.rentalPrices?.day2 ?? bike.price ?? 0;
-    if (duration === 3) return bike.rentalPrices?.day3 ?? bike.price ?? 0;
-    if (duration === 4) return bike.rentalPrices?.day4 ?? bike.price ?? 0;
-    if (duration === 5) return bike.rentalPrices?.day5 ?? bike.price ?? 0;
-    if (duration === 6) return bike.rentalPrices?.day6 ?? bike.price ?? 0;
-    if (duration === 7) return bike.rentalPrices?.day7 ?? bike.price ?? 0;
-    if (duration === 30) return bike.rentalPrices?.month ?? bike.price ?? 0;
+const getBikeRentalPrice = (bike: Bike, duration: number) => {
+  // 5 hour hire
+  if (form.duration === "5hours") return 55;
 
-    return 0;
-  };
+  if (duration === 1) return bike.rentalPrices?.day1 ?? bike.price ?? 0;
+  if (duration === 2) return bike.rentalPrices?.day2 ?? bike.price ?? 0;
+  if (duration === 3) return bike.rentalPrices?.day3 ?? bike.price ?? 0;
+  if (duration === 4) return bike.rentalPrices?.day4 ?? bike.price ?? 0;
+  if (duration === 5) return bike.rentalPrices?.day5 ?? bike.price ?? 0;
+  if (duration === 6) return bike.rentalPrices?.day6 ?? bike.price ?? 0;
+  if (duration === 7) return bike.rentalPrices?.day7 ?? bike.price ?? 0;
+  if (duration === 30) return bike.rentalPrices?.month ?? bike.price ?? 0;
+
+  return 0;
+};
 
   const selectedBikeRentalPrice = selectedBike
     ? getBikeRentalPrice(selectedBike, durationNumber)
     : 0;
 
-const accessoryPrice = RACK_PRICES[durationNumber] || 0;
+const accessoryPrice =
+  form.duration === "5hours"
+    ? 15
+    : RACK_PRICES[durationNumber] || 0;
 
 const rackPrice = form.surfboardRack ? accessoryPrice : 0;
 const childSeatPrice = form.childSeat ? accessoryPrice : 0;
@@ -135,20 +157,55 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
 
     fetchBikes();
   }, [bikeIdFromURL]);
+  useEffect(() => {
+  const fetchAvailability = async () => {
+    if (!form.startDate || !form.pickupTime || !form.duration) {
+      return;
+    }
+
+    try {
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL}/booking/availability`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            startDate: form.startDate,
+            pickupTime: form.pickupTime,
+            duration: form.duration,
+          }),
+        }
+      );
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        toast.error(data.message || "Error checking availability");
+        return;
+      }
+
+      setBikes(data.bikes || []);
+
+      // Si cambia fecha/hora/duración,
+      // limpiamos el carrito para evitar stock incorrecto.
+      setCart([]);
+      setSelectedBike(null);
+    } catch (error) {
+      console.error("Availability error:", error);
+      toast.error("Error checking bike availability");
+    }
+  };
+
+  fetchAvailability();
+}, [form.startDate, form.pickupTime, form.duration]);
   const availableTimes = (() => {
   if (!form.startDate) return [];
 
-  const date = new Date(`${form.startDate}T00:00:00`);
-  const day = date.getDay();
-
-  const isWeekend = day === 0 || day === 6;
-
-  const startHour = isWeekend ? 10 : 9;
-  const endHour = isWeekend ? 15 : 17;
-
   const times: string[] = [];
 
-  for (let hour = startHour; hour <= endHour; hour++) {
+  for (let hour = 0; hour < 24; hour++) {
     times.push(`${String(hour).padStart(2, "0")}:00`);
   }
 
@@ -180,10 +237,7 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
   };
 
   const validateRentalAndCart = () => {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    const start = new Date(form.startDate);
+   
 
     if (!form.startDate) {
       toast.info("Select date");
@@ -194,21 +248,30 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
       toast.info("Select pickup time");
       return false;
     }
+    const selectedPickup = new Date(
+  `${form.startDate}T${form.pickupTime}:00`
+);
+
+const now = new Date();
+
+if (selectedPickup <= now) {
+  toast.error("Pickup date and time cannot be in the past");
+  return false;
+}
 
     if (!form.duration) {
       toast.info("Select duration");
       return false;
     }
 
-    if (![1, 2, 3, 4, 5, 6, 7, 30].includes(Number(form.duration))) {
-      toast.error("Invalid rental duration");
-      return false;
-    }
+    if (
+  form.duration !== "5hours" &&
+  ![1, 2, 3, 4, 5, 6, 7, 30].includes(Number(form.duration))
+) {
+  toast.error("Invalid rental duration");
+  return false;
+}
 
-    if (start < today) {
-      toast.error("Start date cannot be in the past");
-      return false;
-    }
 
     if (cart.length === 0) {
       toast.info("Select at least one bike");
@@ -228,25 +291,27 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
   };
 
   const validateCustomerDetails = () => {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-    if (!form.name.trim()) {
-      toast.error("Name is required");
-      return false;
-    }
+  if (!form.name.trim()) {
+    toast.error("Name is required");
+    return false;
+  }
 
-    if (!emailRegex.test(form.email)) {
-      toast.error("Invalid email");
-      return false;
-    }
+  if (!emailRegex.test(form.email)) {
+    toast.error("Invalid email");
+    return false;
+  }
 
-    if (form.phone.replace(/\D/g, "").length < 8) {
-      toast.error("Invalid phone number");
-      return false;
-    }
+  if (form.phone.replace(/\D/g, "").length < 8) {
+    toast.error("Invalid phone number");
+    return false;
+  }
 
-    return true;
-  };
+ 
+
+  return true;
+};
 
   const addToCart = (bike: Bike) => {
     if (Number(bike.stock) < 1) {
@@ -341,20 +406,52 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
     setStep((prev) => Math.max(1, prev - 1));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+ const handleSubmit = async (e: React.FormEvent) => {
+  e.preventDefault();
 
-    if (!validateRentalAndCart()) return;
-    if (!validateCustomerDetails()) return;
+  if (!termsAccepted) {
+    toast.error("Please accept the Rental Terms & Conditions before continuing.");
+    return;
+  }
+
+  if (!validateRentalAndCart()) return;
+  if (!validateCustomerDetails()) return;
 
     try {
       setLoadingPayment(true);
 
-      const start = new Date(form.startDate);
-      const end = new Date(start);
-      end.setDate(start.getDate() + Number(form.duration) - 1);
+      const isFiveHourRental = form.duration === "5hours";
 
-      const endDate = end.toISOString().split("T")[0];
+const pickupDateTime = new Date(
+  `${form.startDate}T${form.pickupTime}:00`
+);
+
+let endDate = form.startDate;
+let returnTime = "";
+
+if (isFiveHourRental) {
+  const end = new Date(pickupDateTime);
+  end.setHours(end.getHours() + 5);
+
+  endDate = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(end.getDate()).padStart(2, "0")}`;
+
+  returnTime = `${String(end.getHours()).padStart(2, "0")}:${String(
+    end.getMinutes()
+  ).padStart(2, "0")}`;
+} else {
+  const start = new Date(`${form.startDate}T00:00:00`);
+  const end = new Date(start);
+
+  end.setDate(start.getDate() + Number(form.duration) - 1);
+
+  endDate = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(
+    2,
+    "0"
+  )}-${String(end.getDate()).padStart(2, "0")}`;
+}
 
       const res = await fetch(
         `${process.env.NEXT_PUBLIC_API_URL}/payment/create-booking-checkout`,
@@ -372,13 +469,17 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
             name: form.name,
             email: form.email,
             phone: form.phone,
+            deliveryMethod: form.deliveryMethod,
+deliveryAddress: form.deliveryAddress,
+termsAccepted: termsAccepted,
             startDate: form.startDate,
             endDate,
             pickupTime: form.pickupTime,
+            returnTime,
 pickupLocation: form.pickupLocation,
 
-duration: Number(form.duration),
 
+duration: form.duration,
 surfboardRack: form.surfboardRack,
 childSeat: form.childSeat,
 rearBasket: form.rearBasket,
@@ -466,33 +567,69 @@ return (
                       1 Choose Your Rental Period
                     </h2>
 
-                    <div className="mt-4 rounded-2xl border-2 border-[#1F2933] bg-white p-5">
+<div className="mt-4 rounded-2xl border-2 border-[#1F2933] bg-white p-5">
   <p className="text-sm font-extrabold uppercase tracking-wide text-[#7A7468]">
-    📍 Pick Up & Return Location
+    📍 Pick Up / Delivery
   </p>
 
-  <label className="mt-4 mb-2 block text-sm font-semibold text-[#5B6470]">
-    Select Pickup Point
-  </label>
+  <div className="mt-4 space-y-3">
 
-  <select
-    name="pickupLocation"
-    value={form.pickupLocation}
-    onChange={handleChange}
-    className="block h-[54px] w-full rounded-xl border border-[#C8BEAA] bg-white px-4 text-[#1F2933] outline-none"
-  >
-    <option value="Unit 1/122 Bangalow Rd, Byron Bay NSW">
-      Wheely Good E-Rides — Unit 1/122 Bangalow Rd - BYRON BAY
-    </option>
+    <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-[#C8BEAA] bg-white p-4">
+      <input
+        type="radio"
+        name="deliveryMethod"
+        value="pickup"
+        checked={form.deliveryMethod === "pickup"}
+        onChange={handleChange}
+        className="mt-1 h-5 w-5"
+      />
 
-    <option value="Wheely Good E-Rides - 88-94 Centennial Cct, Byron Bay NSW 2481">
-      Wheely Good E-Rides — 88-94 Centennial Cct - INDUSTRIAL STATE
-    </option>
-  </select>
+      <div>
+        <p className="font-bold text-[#1F2933]">
+          PICK UP & RETURN
+        </p>
 
-  <p className="mt-3 text-sm font-semibold text-[#5B6470]">
-    Pick up and return your bike at the selected location.
-  </p> 
+        <p className="mt-1 text-sm text-[#5B6470]">
+          Wheely Good E-Rides — 88-94 Centennial Cct, Byron Bay NSW 2481
+        </p>
+      </div>
+    </label>
+
+    <label
+      className={`flex items-start gap-3 rounded-xl border p-4 ${
+        isMultipleDays
+          ? "cursor-pointer border-[#C8BEAA] bg-white"
+          : "cursor-not-allowed border-[#C8BEAA] bg-[#F3F1EB] opacity-70"
+      }`}
+    >
+      <input
+        type="radio"
+        name="deliveryMethod"
+        value="delivery"
+        checked={form.deliveryMethod === "delivery"}
+        onChange={handleChange}
+        disabled={!isMultipleDays}
+        className="mt-1 h-5 w-5"
+      />
+
+      <div>
+        <p className="font-bold text-[#1F2933]">
+          FREE DELIVERY – MULTIPLE DAYS
+        </p>
+
+        <p className="mt-1 text-sm text-[#5B6470]">
+          Free delivery available for rentals of 2 days or more.
+        </p>
+
+        {!isMultipleDays && (
+          <p className="mt-2 text-xs font-semibold text-[#7A7468]">
+            Select 2 or more days to unlock free delivery.
+          </p>
+        )}
+      </div>
+    </label>
+
+  </div>
 </div>
                   </div>
 
@@ -548,6 +685,7 @@ return (
                       required
                     >
                       <option value="">Select duration</option>
+                      <option value="5hours">5 Hours Hire - $55</option>
                       <option value="1">1 Day Hire</option>
                       <option value="2">2 Days Hire</option>
                       <option value="3">3 Days Hire</option>
@@ -833,7 +971,23 @@ return (
                     className="block h-[54px] w-full min-w-0 max-w-full rounded-xl border border-[#C8BEAA] bg-white px-4 py-3 text-[#1F2933] outline-none"
                     required
                   />
+{form.deliveryMethod === "delivery" && (
+  <div>
+    <input
+      name="deliveryAddress"
+      value={form.deliveryAddress}
+      onChange={handleChange}
+      type="text"
+      placeholder="Delivery Address"
+      className="block h-[54px] w-full min-w-0 max-w-full rounded-xl border border-[#C8BEAA] bg-white px-4 py-3 text-[#1F2933] outline-none"
+    />
 
+    <p className="mt-2 text-sm text-[#5B6470]">
+      * If you don’t have your delivery address yet, no worries — we’ll get in
+      touch closer to the date.
+    </p>
+  </div>
+)}
                   <textarea
                     name="notes"
                     value={form.notes}
@@ -875,16 +1029,121 @@ return (
                     <p className="text-sm font-bold uppercase text-[#7A7468]">
                       Order Summary
                     </p>
-
-                    <div className="mt-4 space-y-4">
-                      <div className="rounded-xl border border-[#C8BEAA] bg-[#F8F7F2] p-4">
-  <p className="text-sm font-bold uppercase text-[#7A7468]">
-    Pickup & Return Location
+<div className="mt-4 space-y-4">
+                    <div className="rounded-xl border border-[#C8BEAA] bg-[#F8F7F2] p-5">
+  <p className="text-sm font-bold uppercase tracking-wide text-[#7A7468]">
+    Booking Details
   </p>
 
-  <p className="mt-2 font-bold text-[#1F2933]">
-    {form.pickupLocation}
-  </p>
+  <div className="mt-4 grid gap-4 md:grid-cols-2">
+
+    <div>
+      <p className="text-xs font-bold uppercase text-[#7A7468]">
+        Full Name
+      </p>
+      <p className="mt-1 font-semibold text-[#1F2933]">
+        {form.name}
+      </p>
+    </div>
+
+    <div>
+      <p className="text-xs font-bold uppercase text-[#7A7468]">
+        Email
+      </p>
+      <p className="mt-1 break-words font-semibold text-[#1F2933]">
+        {form.email}
+      </p>
+    </div>
+
+    <div>
+      <p className="text-xs font-bold uppercase text-[#7A7468]">
+        Phone
+      </p>
+      <p className="mt-1 font-semibold text-[#1F2933]">
+        {form.phone}
+      </p>
+    </div>
+
+    <div>
+      <p className="text-xs font-bold uppercase text-[#7A7468]">
+        Rental Date
+      </p>
+      <p className="mt-1 font-semibold text-[#1F2933]">
+        {form.startDate}
+      </p>
+    </div>
+
+    <div>
+      <p className="text-xs font-bold uppercase text-[#7A7468]">
+        Pickup Time
+      </p>
+      <p className="mt-1 font-semibold text-[#1F2933]">
+        {form.pickupTime}
+      </p>
+    </div>
+
+    <div>
+      <p className="text-xs font-bold uppercase text-[#7A7468]">
+        Duration
+      </p>
+      <p className="mt-1 font-semibold text-[#1F2933]">
+        {form.duration === "5hours"
+          ? "5 Hours"
+          : form.duration === "30"
+          ? "1 Month"
+          : `${form.duration} Day${form.duration === "1" ? "" : "s"}`}
+      </p>
+    </div>
+
+  </div>
+
+  <div className="mt-5 border-t border-[#C8BEAA] pt-4">
+    <p className="text-xs font-bold uppercase text-[#7A7468]">
+      Delivery Method
+    </p>
+
+    <p className="mt-1 font-bold text-[#1F2933]">
+      {form.deliveryMethod === "delivery"
+        ? "🚚 Free Delivery"
+        : "📍 Self Pick-Up & Return"}
+    </p>
+
+    {form.deliveryMethod === "delivery" ? (
+      <div className="mt-3">
+        <p className="text-xs font-bold uppercase text-[#7A7468]">
+          Delivery Address
+        </p>
+
+        <p className="mt-1 font-semibold text-[#1F2933]">
+          {form.deliveryAddress.trim()
+            ? form.deliveryAddress
+            : "To be confirmed — we’ll contact you closer to the date."}
+        </p>
+      </div>
+    ) : (
+      <div className="mt-3">
+        <p className="text-xs font-bold uppercase text-[#7A7468]">
+          Pick-Up & Return Location
+        </p>
+
+        <p className="mt-1 font-semibold text-[#1F2933]">
+          {form.pickupLocation}
+        </p>
+      </div>
+    )}
+  </div>
+
+  {form.notes.trim() && (
+    <div className="mt-5 border-t border-[#C8BEAA] pt-4">
+      <p className="text-xs font-bold uppercase text-[#7A7468]">
+        Notes
+      </p>
+
+      <p className="mt-1 whitespace-pre-wrap text-[#1F2933]">
+        {form.notes}
+      </p>
+    </div>
+  )}
 </div>
                       {cart.map((item) => {
                         const itemPrice = getBikeRentalPrice(
@@ -913,10 +1172,12 @@ return (
                                 </p>
 
                                 <p className="break-words text-sm text-[#5B6470]">
-                                  {form.duration === "30"
-                                    ? "1 month"
-                                    : `${form.duration} day(s)`}{" "}
-                                  - ${itemPrice} × {item.quantity}
+                                  {form.duration === "5hours"
+  ? "5 hours"
+  : form.duration === "30"
+  ? "1 month"
+  : `${form.duration} day(s)`}{" "}
+- ${itemPrice} × {item.quantity}
                                 </p>
 
                                 <button
@@ -967,7 +1228,63 @@ return (
                       </p>
                     </div>
                   </div>
+                  <div className="rounded-2xl border-2 border-[#1F2933] bg-[#F8F7F2] p-5">
+  <h3 className="text-xl font-extrabold text-[#1F2933]">
+    How It Works
+  </h3>
 
+  <div className="mt-4 space-y-3 text-sm leading-relaxed text-[#5B6470]">
+    <p>
+      Once your booking is confirmed, you’ll receive an email with clear
+      instructions on how to collect and return your e-bike.
+    </p>
+
+    <p>
+      🚚 <strong className="text-[#1F2933]">Free Delivery:</strong>{" "}
+      For multi-day hires with free delivery, simply let us know your preferred
+      delivery address and time.
+    </p>
+
+    <p>
+      📱 <strong className="text-[#1F2933]">Mobile Number:</strong>{" "}
+      Please make sure you provide a valid mobile number that can receive SMS,
+      as important access or collection details may be sent by text.
+    </p>
+
+    <p>
+      📍 <strong className="text-[#1F2933]">Self Pick-Up & Drop-Off:</strong>{" "}
+      If you’ve selected self pick-up & drop-off, don’t worry — we’ll send you
+      simple step-by-step instructions.
+    </p>
+
+    <p className="pt-1 font-bold text-[#1F2933]">
+      Then all you need to do is ride & enjoy! 🚲⚡
+    </p>
+  </div>
+</div>
+<div className="rounded-xl border border-[#C8BEAA] bg-white p-4">
+  <div className="flex items-start gap-3">
+    <input
+      type="checkbox"
+      id="termsAccepted"
+      checked={termsAccepted}
+      onChange={(e) => setTermsAccepted(e.target.checked)}
+      className="mt-1 h-5 w-5 shrink-0"
+    />
+
+    <p className="text-sm leading-relaxed text-[#1F2933]">
+      I have read and agree to the{" "}
+      <button
+        type="button"
+        onClick={() => setTermsOpen(true)}
+        className="font-bold underline underline-offset-2"
+      >
+        Rental Terms & Conditions
+      </button>
+      , including the $400 security bond authorisation.
+    </p>
+  </div>
+</div>
                   <div className="flex gap-3">
                     <button
                       type="button"
@@ -979,7 +1296,11 @@ return (
 
                     <button
                       type="submit"
-                      disabled={loadingPayment || cart.length === 0}
+                      disabled={
+  loadingPayment ||
+  cart.length === 0 ||
+  !termsAccepted
+}
                       className="w-full rounded-full bg-[#1F2933] px-6 py-4 font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {loadingPayment
@@ -996,7 +1317,7 @@ return (
         <aside className="hidden rounded-3xl bg-white p-4 shadow-sm lg:block">
           <div className="sticky top-28">
             <img
-              src="/images/pricing-table.jpeg"
+              src="/images/rental-pricing.jpeg"
               alt="Wheely Good rental prices"
               className="w-full rounded-2xl object-cover"
             />
@@ -1008,7 +1329,318 @@ return (
         </aside>
       </div>
     </div>
+{termsOpen && (
+  <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 px-4 py-6">
+    <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
 
+      {/* HEADER */}
+      <div className="flex items-center justify-between border-b border-[#C8BEAA] px-5 py-4 sm:px-6">
+        <div>
+          <h2 className="text-xl font-extrabold text-[#1F2933] sm:text-2xl">
+            Rental Terms & Conditions
+          </h2>
+
+          <p className="mt-1 text-sm text-[#7A7468]">
+            Wheely Good – E-Bike Rental Agreement
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setTermsOpen(false)}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#C8BEAA] text-2xl text-[#1F2933]"
+          aria-label="Close terms and conditions"
+        >
+          ×
+        </button>
+      </div>
+
+      {/* SCROLLABLE CONTENT */}
+      <div className="overflow-y-auto px-5 py-5 text-sm leading-relaxed text-[#5B6470] sm:px-6">
+
+        <div className="space-y-6">
+
+          {/* 1 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              1. Rental Period
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>
+                1.1 The rental begins on the agreed date and time and remains
+                valid for the contracted period.
+              </p>
+
+              <p>
+                1.2 The User may use the electric bicycle only during the
+                established rental period, including any extensions previously
+                approved.
+              </p>
+
+              <p>
+                1.3 The bicycle must be returned to the agreed location at the
+                end of the rental period, or as otherwise agreed between both
+                parties.
+              </p>
+
+              <p>
+                1.4 The User may return the bicycle earlier than the agreed
+                time if the bicycle has a defect or is not suitable for use, or
+                if the User decides not to continue with the rental.
+              </p>
+
+              <p>
+                1.5 If the bicycle has a defect, Wheely Good will attempt to
+                provide a replacement within a reasonable time. If this is not
+                possible, a proportional refund based on hours of use will be
+                issued. If the User simply decides not to continue the rental,
+                no refund will be issued.
+              </p>
+            </div>
+          </section>
+
+          {/* 2 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              2. Rental Payment
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>
+                2.1 The User agrees to pay the rental cost communicated at the
+                time of booking.
+              </p>
+
+              <p>
+                2.2 Payment must be made before or at the start of the rental
+                period.
+              </p>
+
+              <div className="rounded-xl border border-[#C8BEAA] bg-[#F8F7F2] p-4">
+                <p className="font-bold text-[#1F2933]">
+                  2.3 Security Bond
+                </p>
+
+                <p className="mt-2">
+                  A refundable AUD $400 security bond per booking will be
+                  temporarily authorised on the payment card provided for the
+                  rental.
+                </p>
+
+                <p className="mt-2">
+                  This is not an additional rental charge and will be released
+                  after the e-bike(s) and all included accessories are returned
+                  and inspected, provided there is no damage, loss, theft,
+                  missing items or other outstanding charges under this
+                  Agreement.
+                </p>
+
+                <p className="mt-2">
+                  Where applicable, Wheely Good may capture part or all of the
+                  security bond to cover reasonable costs arising from damage,
+                  loss, theft, missing accessories or other amounts payable
+                  under this Agreement.
+                </p>
+              </div>
+
+              <p className="font-bold text-[#1F2933]">
+                2.4 Payment Method Authorisation
+              </p>
+
+              <p>
+                By accepting this Agreement, the User authorises Wheely Good to
+                securely store the payment method through its payment provider
+                and, where reasonably required, charge that payment method for
+                damage, loss, theft, missing accessories or other amounts
+                payable under the terms of this Rental Agreement.
+              </p>
+
+              <p>
+                Any such charges will be limited to reasonable costs associated
+                with the rental and supported by appropriate evidence where
+                applicable.
+              </p>
+            </div>
+          </section>
+
+          {/* 3 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              3. Delivery and Pick-Up
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>
+                3.1 Wheely Good offers free delivery and pick-up within the
+                Byron Bay central area.
+              </p>
+
+              <p>
+                3.2 For areas outside Byron, including Ballina, Lennox Head,
+                Bangalow, Brunswick Heads and Ocean Shores, an additional
+                distance fee may apply.
+              </p>
+
+              <p>
+                3.3 The User must provide the correct address and be available
+                at the agreed time.
+              </p>
+
+              <p>
+                3.4 All delivery or pick-up must be arranged in advance.
+              </p>
+            </div>
+          </section>
+
+          {/* 4 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              4. Assumption of Risks
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>
+                Riding an e-bike involves inherent risks, including collisions,
+                falls, weather and terrain conditions.
+              </p>
+
+              <p>
+                By renting the bicycle, the User acknowledges and accepts these
+                risks.
+              </p>
+            </div>
+          </section>
+
+          {/* 5 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              5. Liability Waiver
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>
+                The User releases Wheely Good and its owners/agents from
+                liability for personal injuries occurring during the use of the
+                bicycle, damage or loss of personal belongings, and traffic
+                fines or infringements.
+              </p>
+
+              <p>
+                The User is responsible for riding in accordance with NSW laws.
+              </p>
+            </div>
+          </section>
+
+          {/* 6 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              6. User Responsibilities
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>The User agrees to:</p>
+
+              <ul className="list-disc space-y-1 pl-5">
+                <li>Wear a helmet at all times.</li>
+                <li>Follow traffic rules and speed limits.</li>
+                <li>Inspect the bicycle before use and report any issues.</li>
+                <li>
+                  Use the bicycle responsibly and avoid dangerous behaviour.
+                </li>
+              </ul>
+
+              <p>
+                The User declares that they are physically capable of operating
+                the bicycle and are 14 years old or older.
+              </p>
+            </div>
+          </section>
+
+          {/* 7 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              7. Damage, Loss or Theft
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>
+                7.1 The User is fully responsible for the bicycle during the
+                rental period.
+              </p>
+
+              <p>
+                7.2 In case of damage, the User will cover repair costs.
+              </p>
+
+              <p>
+                7.3 In the event of loss, theft, or damage beyond economical
+                repair, the User agrees to pay the full replacement value of
+                the bicycle (AUD $1,200) and the replacement cost of any
+                accessories that are lost or not returned.
+              </p>
+
+              <p>
+                7.4 Any charges for damage, loss, or replacement will be
+                supported by reasonable evidence where appropriate, including
+                photographs, repair quotations, or replacement invoices.
+              </p>
+            </div>
+          </section>
+
+          {/* 8 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              8. Cancellations and Refunds
+            </h3>
+
+            <div className="mt-2 space-y-2">
+              <p>
+                Refunds apply only as stated in Section 1.5.
+              </p>
+
+              <p>
+                Cancellations before the rental begins may receive a partial or
+                full refund, at the discretion of Wheely Good.
+              </p>
+            </div>
+          </section>
+
+          {/* 9 */}
+          <section>
+            <h3 className="text-lg font-bold text-[#1F2933]">
+              9. Governing Law
+            </h3>
+
+            <p className="mt-2">
+              This agreement is governed by the laws of the state of New South
+              Wales (NSW), Australia.
+            </p>
+          </section>
+
+          <div className="rounded-xl bg-[#F8F7F2] p-4 font-semibold text-[#1F2933]">
+            By accepting the Rental Terms & Conditions during checkout, the
+            User acknowledges having read and understood the terms and
+            conditions of the rental.
+          </div>
+
+        </div>
+      </div>
+
+      {/* FOOTER */}
+      <div className="border-t border-[#C8BEAA] p-4 sm:px-6">
+        <button
+          type="button"
+          onClick={() => setTermsOpen(false)}
+          className="w-full rounded-xl bg-[#1F2933] px-6 py-3 font-bold text-white"
+        >
+          Close
+        </button>
+      </div>
+
+    </div>
+  </div>
+)}
     {modalBike && (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4">
         <div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-xl">

@@ -1,7 +1,9 @@
 const express = require("express");
 const Stripe = require("stripe");
 const Bike = require("../models/Bike");
+const Booking = require("../models/Booking");
 const Setting = require("../models/Setting");
+
 
 const router = express.Router();
 
@@ -53,7 +55,9 @@ const getShopShipping = (distanceKm) => {
   };
 };
 
-const getRentalPrice = (bike, totalDays) => {
+const getRentalPrice = (bike, totalDays, isFiveHourRental = false) => {
+  if (isFiveHourRental) return 55;
+
   if (totalDays === 1) return Number(bike.rentalPrices?.day1 || 0);
   if (totalDays === 2) return Number(bike.rentalPrices?.day2 || 0);
   if (totalDays === 3) return Number(bike.rentalPrices?.day3 || 0);
@@ -65,7 +69,29 @@ const getRentalPrice = (bike, totalDays) => {
 
   return 0;
 };
+const dateTimeToStamp = (dateString, timeString = "00:00") => {
+  const [year, month, day] = dateString.split("-").map(Number);
+  const [hour, minute] = timeString.split(":").map(Number);
 
+  return Date.UTC(
+    year,
+    month - 1,
+    day,
+    hour || 0,
+    minute || 0,
+    0,
+    0
+  );
+};
+
+const addDaysToDate = (dateString, days) => {
+  const [year, month, day] = dateString.split("-").map(Number);
+
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() + days);
+
+  return date.toISOString().split("T")[0];
+};
 router.post("/calculate-shop-shipping", async (req, res) => {
   try {
     const { lat, lng } = req.body;
@@ -227,18 +253,27 @@ router.post("/create-booking-checkout", async (req, res) => {
       name,
       email,
       phone,
+      deliveryMethod = "pickup",
+deliveryAddress = "",
+termsAccepted = false,
       startDate,
       endDate,
       pickupTime = "",
-pickupLocation = "Unit 1/122 Bangalow Rd, Byron Bay NSW",
+      returnTime = "",
+pickupLocation = "88-94 Centennial Cct, Byron Bay NSW 2481",
+  duration,
 
-surfboardRack = false,
-childSeat = false,
-rearBasket = false,
+  surfboardRack = false,
+  childSeat = false,
+  rearBasket = false,
 
-notes = "",
-    } = req.body;
-
+  notes = "",
+} = req.body;
+if (termsAccepted !== true) {
+  return res.status(400).json({
+    error: "Rental Terms & Conditions must be accepted",
+  });
+}
     if (!items?.length || !name || !email || !phone || !startDate || !endDate) {
       return res.status(400).json({ error: "Missing required booking fields" });
     }
@@ -261,13 +296,43 @@ notes = "",
       return res.status(400).json({ error: "End date must be after start date" });
     }
 
-    const diffTime = end.getTime() - start.getTime();
-    const totalDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+    const isFiveHourRental = duration === "5hours";
 
-    if (![1, 2, 3, 4, 5, 6, 7, 30].includes(totalDays)) {
-      return res.status(400).json({ error: "Invalid rental duration" });
-    }
+let totalDays = 0;
 
+if (!isFiveHourRental) {
+  const diffTime = end.getTime() - start.getTime();
+
+  totalDays =
+    Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
+
+  if (![1, 2, 3, 4, 5, 6, 7, 30].includes(totalDays)) {
+    return res.status(400).json({
+      error: "Invalid rental duration",
+    });
+  }
+}
+let requestedStart;
+let requestedEnd;
+
+if (isFiveHourRental) {
+  requestedStart = dateTimeToStamp(startDate, pickupTime);
+  requestedEnd = requestedStart + 5 * 60 * 60 * 1000;
+} else {
+  requestedStart = dateTimeToStamp(startDate, "00:00");
+
+  const endDateExclusive = addDaysToDate(endDate, 1);
+
+  requestedEnd = dateTimeToStamp(
+    endDateExclusive,
+    "00:00"
+  );
+}
+
+const existingBookings = await Booking.find({
+  paymentStatus: "paid",
+  status: "confirmed",
+});
     const rackPrices = {
       1: 15,
       2: 30,
@@ -303,14 +368,73 @@ notes = "",
         return res.status(400).json({ error: "Invalid quantity" });
       }
 
-      if (Number(bike.stock) < requestedQuantity) {
-        return res.status(400).json({
-          error: `Not enough stock available for ${bike.name}`,
-        });
-      }
+      let reservedQuantity = 0;
 
-      const rentalPrice = getRentalPrice(bike, totalDays);
+for (const booking of existingBookings) {
+  let bookingStart;
+  let bookingEnd;
 
+  if (booking.rentalType === "5hours") {
+    bookingStart = dateTimeToStamp(
+      booking.startDate,
+      booking.pickupTime || "00:00"
+    );
+
+    if (booking.endDate && booking.returnTime) {
+      bookingEnd = dateTimeToStamp(
+        booking.endDate,
+        booking.returnTime
+      );
+    } else {
+      bookingEnd =
+        bookingStart + 5 * 60 * 60 * 1000;
+    }
+  } else {
+    bookingStart = dateTimeToStamp(
+      booking.startDate,
+      "00:00"
+    );
+
+    const bookingEndExclusive = addDaysToDate(
+      booking.endDate,
+      1
+    );
+
+    bookingEnd = dateTimeToStamp(
+      bookingEndExclusive,
+      "00:00"
+    );
+  }
+
+  const overlaps =
+    bookingStart < requestedEnd &&
+    bookingEnd > requestedStart;
+
+  if (!overlaps) continue;
+
+  for (const bookedItem of booking.items || []) {
+    if (String(bookedItem.bikeId) === String(bike._id)) {
+      reservedQuantity += Number(bookedItem.quantity || 0);
+    }
+  }
+}
+
+const availableStock = Math.max(
+  0,
+  Number(bike.stock) - reservedQuantity
+);
+
+if (availableStock < requestedQuantity) {
+  return res.status(409).json({
+    error: `Sorry, only ${availableStock} ${bike.name} available for this rental period`,
+  });
+}
+
+const rentalPrice = getRentalPrice(
+  bike,
+  totalDays,
+  isFiveHourRental
+);
       if (!rentalPrice || rentalPrice <= 0) {
         return res.status(400).json({
           error: `${bike.name} does not have a valid price for this duration`,
@@ -333,8 +457,11 @@ notes = "",
           currency: "aud",
           product_data: {
             name: `${bike.name} rental`,
-            description:
-              totalDays === 30 ? "1 month rental" : `${totalDays} day rental`,
+            description: isFiveHourRental
+  ? "5 hour rental"
+  : totalDays === 30
+  ? "1 month rental"
+  : `${totalDays} day rental`,
             images: bike.image ? [bike.image] : [],
           },
           unit_amount: Math.round(rentalPrice * 100),
@@ -343,7 +470,9 @@ notes = "",
       });
     }
 
-    const accessoryPrice = rackPrices[totalDays] || 0;
+    const accessoryPrice = isFiveHourRental
+  ? 15
+  : rackPrices[totalDays] || 0;
 
 const rackPrice = surfboardRack ? accessoryPrice : 0;
 const childSeatPrice = childSeat ? accessoryPrice : 0;
@@ -376,58 +505,73 @@ for (const accessory of accessories) {
     price_data: {
       currency: "aud",
       product_data: {
-        name: accessory.name,
-        description:
-          totalDays === 30
-            ? `${accessory.name} for 1 month rental`
-            : `${accessory.name} for ${totalDays} day rental`,
-      },
+  name: accessory.name,
+  description: isFiveHourRental
+    ? `${accessory.name} for 5 hour rental`
+    : totalDays === 30
+    ? `${accessory.name} for 1 month rental`
+    : `${accessory.name} for ${totalDays} day rental`,
+},
       unit_amount: Math.round(accessory.price * 100),
     },
     quantity: 1,
   });
 }
 
-    const session = await stripe.checkout.sessions.create({
-      payment_method_types: ["card"],
-      mode: "payment",
-      customer_email: email,
-      line_items: lineItems,
+const session = await stripe.checkout.sessions.create({
+  payment_method_types: ["card"],
+  mode: "payment",
 
-     metadata: {
-  type: "booking",
+  customer_email: email,
+  customer_creation: "always",
 
-  customerName: name,
-  customerEmail: email,
-  customerPhone: phone,
+  payment_intent_data: {
+    setup_future_usage: "off_session",
+  },
 
-  startDate,
-  endDate,
-  pickupTime,
-  pickupLocation,
-  notes,
+  line_items: lineItems,
 
-  totalDays: String(totalDays),
+  metadata: {
+    type: "booking",
 
-  bookingItems: JSON.stringify(bookingItems),
+    customerName: name,
+    customerEmail: email,
+    customerPhone: phone,
 
-  surfboardRack: String(Boolean(surfboardRack)),
-  childSeat: String(Boolean(childSeat)),
-  rearBasket: String(Boolean(rearBasket)),
+    deliveryMethod,
+    deliveryAddress,
+    termsAccepted: String(Boolean(termsAccepted)),
 
-  rackPrice: String(rackPrice),
-  childSeatPrice: String(childSeatPrice),
-  rearBasketPrice: String(rearBasketPrice),
-  accessoryPrice: String(accessoryPrice),
+    startDate,
+    endDate,
+    pickupTime,
+    returnTime,
+    pickupLocation,
+    notes,
 
-  amountTotal: String(amountTotal),
-},
+    duration: String(duration),
+    rentalType: isFiveHourRental ? "5hours" : "days",
+    totalDays: String(totalDays),
 
-      success_url: `${process.env.FRONTEND_URL}/success?type=booking`,
-      cancel_url: `${process.env.FRONTEND_URL}/booking`,
-    });
+    bookingItems: JSON.stringify(bookingItems),
 
-    res.status(200).json({ url: session.url });
+    surfboardRack: String(Boolean(surfboardRack)),
+    childSeat: String(Boolean(childSeat)),
+    rearBasket: String(Boolean(rearBasket)),
+
+    rackPrice: String(rackPrice),
+    childSeatPrice: String(childSeatPrice),
+    rearBasketPrice: String(rearBasketPrice),
+    accessoryPrice: String(accessoryPrice),
+
+        amountTotal: String(amountTotal),
+  },
+
+  success_url: `${process.env.FRONTEND_URL}/success?type=booking`,
+  cancel_url: `${process.env.FRONTEND_URL}/booking`,
+});
+
+res.status(200).json({ url: session.url });
   } catch (error) {
     console.error("Stripe booking checkout error:", error);
     res.status(500).json({

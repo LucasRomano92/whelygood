@@ -10,6 +10,9 @@ const mongoose = require("mongoose");
 const nodemailer = require("nodemailer");
 const { Resend } = require("resend");
 const resend = new Resend(process.env.RESEND_API_KEY);
+const Stripe = require("stripe");
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+
 
 const adminRoutes = require("./routes/adminRoutes");
 const authMiddleware = require("./middleware/authMiddleware");
@@ -82,7 +85,182 @@ app.get("/test-email", async (req, res) => {
     });
   }
 });
+// =========================
+// 🚲 CHECK RENTAL AVAILABILITY
+// =========================
 
+const dateTimeToStamp = (dateString, timeString = "00:00") => {
+  const [year, month, day] = dateString.split("-").map(Number);
+  const [hour, minute] = timeString.split(":").map(Number);
+
+  return Date.UTC(
+    year,
+    month - 1,
+    day,
+    hour || 0,
+    minute || 0,
+    0,
+    0
+  );
+};
+
+const addDaysToDate = (dateString, days) => {
+  const [year, month, day] = dateString.split("-").map(Number);
+
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() + days);
+
+  return date.toISOString().split("T")[0];
+};
+
+app.post("/booking/availability", async (req, res) => {
+  try {
+    const { startDate, pickupTime, duration } = req.body;
+
+    if (!startDate || !duration) {
+      return res.status(400).json({
+        message: "Start date and duration are required",
+      });
+    }
+
+    const isFiveHourRental = duration === "5hours";
+
+    if (isFiveHourRental && !pickupTime) {
+      return res.status(400).json({
+        message: "Pickup time is required for 5 hour rentals",
+      });
+    }
+
+    if (
+      !isFiveHourRental &&
+      ![1, 2, 3, 4, 5, 6, 7, 30].includes(Number(duration))
+    ) {
+      return res.status(400).json({
+        message: "Invalid rental duration",
+      });
+    }
+
+    let requestedStart;
+    let requestedEnd;
+
+    // 5 HOUR RENTAL
+    if (isFiveHourRental) {
+      requestedStart = dateTimeToStamp(startDate, pickupTime);
+      requestedEnd = requestedStart + 5 * 60 * 60 * 1000;
+    }
+
+    // DAY RENTAL
+    else {
+      requestedStart = dateTimeToStamp(startDate, "00:00");
+
+      const endDateExclusive = addDaysToDate(
+        startDate,
+        Number(duration)
+      );
+
+      requestedEnd = dateTimeToStamp(
+        endDateExclusive,
+        "00:00"
+      );
+    }
+
+    const bikes = await Bike.find({
+      category: "rent",
+      isActive: { $ne: false },
+    }).sort({ createdAt: -1 });
+
+    const bookings = await Booking.find({
+      paymentStatus: "paid",
+      status: "confirmed",
+    });
+
+    const availability = bikes.map((bike) => {
+      let reservedQuantity = 0;
+
+      for (const booking of bookings) {
+        let bookingStart;
+        let bookingEnd;
+
+        // EXISTING 5 HOUR BOOKING
+        if (booking.rentalType === "5hours") {
+          bookingStart = dateTimeToStamp(
+            booking.startDate,
+            booking.pickupTime || "00:00"
+          );
+
+          if (booking.endDate && booking.returnTime) {
+            bookingEnd = dateTimeToStamp(
+              booking.endDate,
+              booking.returnTime
+            );
+          } else {
+            bookingEnd =
+              bookingStart + 5 * 60 * 60 * 1000;
+          }
+        }
+
+        // EXISTING DAY BOOKING
+        else {
+          bookingStart = dateTimeToStamp(
+            booking.startDate,
+            "00:00"
+          );
+
+          const bookingEndExclusive = addDaysToDate(
+            booking.endDate,
+            1
+          );
+
+          bookingEnd = dateTimeToStamp(
+            bookingEndExclusive,
+            "00:00"
+          );
+        }
+
+        // Check whether the two rental periods overlap
+        const overlaps =
+          bookingStart < requestedEnd &&
+          bookingEnd > requestedStart;
+
+        if (!overlaps) continue;
+
+        for (const item of booking.items || []) {
+          if (String(item.bikeId) === String(bike._id)) {
+            reservedQuantity += Number(item.quantity || 0);
+          }
+        }
+      }
+
+      const physicalStock = Number(bike.stock || 0);
+
+      const availableStock = Math.max(
+        0,
+        physicalStock - reservedQuantity
+      );
+
+      return {
+        ...bike.toObject(),
+
+        physicalStock,
+        reservedQuantity,
+
+        // Frontend can continue using bike.stock
+        stock: availableStock,
+      };
+    });
+
+    res.status(200).json({
+      bikes: availability.filter((bike) => bike.stock > 0),
+    });
+  } catch (error) {
+    console.error("Availability error:", error);
+
+    res.status(500).json({
+      message: "Error checking rental availability",
+      error: error.message,
+    });
+  }
+});
 // 📝 POST booking
 app.post("/booking", async (req, res) => {
   try {
@@ -241,7 +419,223 @@ app.get("/booking", authMiddleware, async (req, res) => {
     });
   }
 });
+// =========================
+// 💳 AUTHORIZE SECURITY BOND
+// =========================
+app.post(
+  "/booking/:id/bond/authorize",
+  authMiddleware,
+  async (req, res) => {
+    try {
+      const booking = await Booking.findById(req.params.id);
 
+      if (!booking) {
+        return res.status(404).json({
+          message: "Booking not found",
+        });
+      }
+
+      if (booking.paymentStatus !== "paid") {
+        return res.status(400).json({
+          message: "Booking must be paid before authorizing the bond",
+        });
+      }
+
+      if (!booking.stripeCustomerId || !booking.stripePaymentMethodId) {
+        return res.status(400).json({
+          message: "No saved Stripe payment method found for this booking",
+        });
+      }
+
+      if (booking.bondStatus === "authorized") {
+        return res.status(400).json({
+          message: "Security bond is already authorized",
+        });
+      }
+
+      const paymentIntent = await stripe.paymentIntents.create({
+        amount: 40000, // $400 AUD
+        currency: "aud",
+
+        customer: booking.stripeCustomerId,
+        payment_method: booking.stripePaymentMethodId,
+
+        payment_method_types: ["card"],
+
+        capture_method: "manual",
+        confirm: true,
+        off_session: true,
+
+        description: `Security bond for booking ${booking._id}`,
+
+        metadata: {
+          type: "security_bond",
+          bookingId: booking._id.toString(),
+          customerEmail: booking.customerEmail,
+        },
+      });
+
+      if (paymentIntent.status !== "requires_capture") {
+        booking.bondStatus = "failed";
+        booking.bondFailureReason = `Unexpected Stripe status: ${paymentIntent.status}`;
+
+        await booking.save();
+
+        return res.status(400).json({
+          message: "Bond authorization was not completed",
+          stripeStatus: paymentIntent.status,
+        });
+      }
+
+      booking.bondPaymentIntentId = paymentIntent.id;
+      booking.bondStatus = "authorized";
+      booking.bondAmount = 400;
+      booking.bondCapturedAmount = 0;
+      booking.bondAuthorizedAt = new Date();
+      booking.bondFailureReason = "";
+
+      await booking.save();
+
+      res.status(200).json({
+        message: "Security bond authorized successfully",
+        booking,
+      });
+    } catch (error) {
+      console.error("Bond authorization error:", error);
+
+      res.status(500).json({
+        message: "Error authorizing security bond",
+        error: error.message,
+      });
+    }
+  }
+);
+// =========================
+// ✅ RELEASE SECURITY BOND
+// =========================
+app.post(
+  "/booking/:id/bond/release",
+  authMiddleware,
+  async (req, res) => {
+    try {
+      const booking = await Booking.findById(req.params.id);
+
+      if (!booking) {
+        return res.status(404).json({
+          message: "Booking not found",
+        });
+      }
+
+      if (booking.bondStatus !== "authorized") {
+        return res.status(400).json({
+          message: "Security bond is not currently authorized",
+        });
+      }
+
+      if (!booking.bondPaymentIntentId) {
+        return res.status(400).json({
+          message: "No Stripe bond authorization found",
+        });
+      }
+
+      const paymentIntent = await stripe.paymentIntents.cancel(
+        booking.bondPaymentIntentId
+      );
+
+      booking.bondStatus = "released";
+      booking.bondReleasedAt = new Date();
+      booking.bondFailureReason = "";
+
+      await booking.save();
+
+      res.status(200).json({
+        message: "Security bond released successfully",
+        stripeStatus: paymentIntent.status,
+        booking,
+      });
+    } catch (error) {
+      console.error("Bond release error:", error);
+
+      res.status(500).json({
+        message: "Error releasing security bond",
+        error: error.message,
+      });
+    }
+  }
+);
+// =========================
+// 💰 CAPTURE SECURITY BOND
+// =========================
+app.post(
+  "/booking/:id/bond/capture",
+  authMiddleware,
+  async (req, res) => {
+    try {
+      const booking = await Booking.findById(req.params.id);
+
+      if (!booking) {
+        return res.status(404).json({
+          message: "Booking not found",
+        });
+      }
+
+      if (booking.bondStatus !== "authorized") {
+        return res.status(400).json({
+          message: "Security bond is not currently authorized",
+        });
+      }
+
+      if (!booking.bondPaymentIntentId) {
+        return res.status(400).json({
+          message: "No Stripe bond authorization found",
+        });
+      }
+
+      const amount = Number(req.body.amount);
+
+      if (!amount || amount <= 0) {
+        return res.status(400).json({
+          message: "Enter a valid amount to capture",
+        });
+      }
+
+      if (amount > booking.bondAmount) {
+        return res.status(400).json({
+          message: `Maximum bond amount is $${booking.bondAmount}`,
+        });
+      }
+
+      const amountInCents = Math.round(amount * 100);
+
+      const paymentIntent = await stripe.paymentIntents.capture(
+        booking.bondPaymentIntentId,
+        {
+          amount_to_capture: amountInCents,
+        }
+      );
+
+      booking.bondStatus = "captured";
+      booking.bondCapturedAmount = amount;
+      booking.bondCapturedAt = new Date();
+      booking.bondFailureReason = "";
+
+      await booking.save();
+
+      res.status(200).json({
+        message: `Security bond capture successful: $${amount}`,
+        stripeStatus: paymentIntent.status,
+        booking,
+      });
+    } catch (error) {
+      console.error("Bond capture error:", error);
+
+      res.status(500).json({
+        message: "Error capturing security bond",
+        error: error.message,
+      });
+    }
+  }
+);
 // 🚲 CREATE bike
 app.post("/bikes", authMiddleware, async (req, res) => {
   try {
