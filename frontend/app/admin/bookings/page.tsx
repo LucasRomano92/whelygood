@@ -134,6 +134,118 @@ const authorizeBond = async (bookingId: string) => {
     setBondLoadingId(null);
   }
 };
+const releaseBond = async (bookingId: string) => {
+  const confirmed = window.confirm(
+    "Release the $400 security bond?"
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setBondLoadingId(bookingId);
+
+    const token = localStorage.getItem("token");
+
+    const res = await fetch(
+      `${process.env.NEXT_PUBLIC_API_URL}/booking/${bookingId}/bond/release`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+      }
+    );
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data.message || "Could not release security bond");
+    }
+
+    setBookings((currentBookings) =>
+      currentBookings.map((booking) =>
+        booking._id === bookingId ? data.booking : booking
+      )
+    );
+
+    alert("Security bond released successfully");
+  } catch (error) {
+    console.error("Bond release error:", error);
+
+    alert(
+      error instanceof Error
+        ? error.message
+        : "Could not release security bond"
+    );
+  } finally {
+    setBondLoadingId(null);
+  }
+};
+const captureBond = async (bookingId: string) => {
+  const amountText = window.prompt(
+    "Enter the amount to capture from the $400 security bond:"
+  );
+
+  if (!amountText) return;
+
+  const amount = Number(amountText);
+
+  if (!amount || amount <= 0 || amount > 400) {
+    alert("Enter an amount between $1 and $400");
+    return;
+  }
+
+  const confirmed = window.confirm(
+    `Capture $${amount} from the security bond?`
+  );
+
+  if (!confirmed) return;
+
+  try {
+    setBondLoadingId(bookingId);
+
+    const token = localStorage.getItem("token");
+
+    const res = await fetch(
+      `${process.env.NEXT_PUBLIC_API_URL}/booking/${bookingId}/bond/capture`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          amount,
+        }),
+      }
+    );
+
+    const data = await res.json();
+
+    if (!res.ok) {
+      throw new Error(data.message || "Could not capture security bond");
+    }
+
+    setBookings((currentBookings) =>
+      currentBookings.map((booking) =>
+        booking._id === bookingId ? data.booking : booking
+      )
+    );
+
+    alert(`$${amount} captured successfully`);
+  } catch (error) {
+    console.error("Bond capture error:", error);
+
+    alert(
+      error instanceof Error
+        ? error.message
+        : "Could not capture security bond"
+    );
+  } finally {
+    setBondLoadingId(null);
+  }
+};
   return (
     <main className="relative min-h-screen bg-black px-4 py-24 text-white sm:px-6">
       <div className="mx-auto max-w-6xl">
@@ -291,6 +403,30 @@ const authorizeBond = async (bookingId: string) => {
             : "Authorize $400 Bond"}
         </button>
       )}
+      {booking.bondStatus === "authorized" && (
+  <button
+    type="button"
+    disabled={bondLoadingId === booking._id}
+    onClick={() => releaseBond(booking._id)}
+    className="rounded-full bg-green-400 px-5 py-2 font-semibold text-black disabled:cursor-not-allowed disabled:opacity-50"
+  >
+    {bondLoadingId === booking._id
+      ? "Releasing..."
+      : "Release Bond"}
+  </button>
+)}
+{booking.bondStatus === "authorized" && (
+  <button
+    type="button"
+    disabled={bondLoadingId === booking._id}
+    onClick={() => captureBond(booking._id)}
+    className="rounded-full bg-red-400 px-5 py-2 font-semibold text-black disabled:cursor-not-allowed disabled:opacity-50"
+  >
+    {bondLoadingId === booking._id
+      ? "Processing..."
+      : "Capture Bond"}
+  </button>
+)}
   </div>
 </div>
                 {booking.notes && (
