@@ -219,6 +219,7 @@ router.post("/create-checkout-session", async (req, res) => {
       payment_method_types: ["card"],
       mode: "payment",
       line_items: lineItems,
+      allow_promotion_codes: true,
 
       metadata: {
         type: "shop",
