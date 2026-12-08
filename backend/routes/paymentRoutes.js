@@ -279,8 +279,30 @@ if (termsAccepted !== true) {
       return res.status(400).json({ error: "Missing required booking fields" });
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const dateParts = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Australia/Sydney",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+}).formatToParts(new Date());
+
+const year = dateParts.find((p) => p.type === "year").value;
+const month = dateParts.find((p) => p.type === "month").value;
+const day = dateParts.find((p) => p.type === "day").value;
+
+const todayString = `${year}-${month}-${day}`;
+const today = new Date(`${todayString}T00:00:00Z`);
+
+const tomorrow = addDaysToDate(todayString, 1);
+
+if (
+  deliveryMethod === "delivery" &&
+  startDate < tomorrow
+) {
+  return res.status(400).json({
+    error: "Delivery is only available from the next day.",
+  });
+}
 
     const start = new Date(startDate);
     const end = new Date(endDate);

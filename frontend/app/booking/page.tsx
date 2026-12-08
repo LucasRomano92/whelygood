@@ -75,7 +75,20 @@ startDate: "",
 
   notes: "",
 });
+const today = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Australia/Sydney",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+}).format(new Date());
 
+const tomorrowDate = new Date(`${today}T00:00:00Z`);
+tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1);
+
+const tomorrow = tomorrowDate.toISOString().split("T")[0];
+
+const minStartDate =
+  form.deliveryMethod === "delivery" ? tomorrow : today;
   const durationNumber =
   form.duration === "5hours" ? 0 : Number(form.duration);
   const isMultipleDays =
@@ -218,6 +231,15 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
     >
   ) => {
     const { name, value } = e.target;
+    if (name === "deliveryMethod" && value === "delivery") {
+  setForm((prev) => ({
+    ...prev,
+    deliveryMethod: "delivery",
+    startDate: prev.startDate < tomorrow ? "" : prev.startDate,
+    pickupTime: prev.startDate < tomorrow ? "" : prev.pickupTime,
+  }));
+  return;
+}
 
    if (
   ["surfboardRack", "childSeat", "rearBasket"].includes(name) &&
@@ -237,7 +259,13 @@ const rearBasketPrice = form.rearBasket ? accessoryPrice : 0;
   };
 
   const validateRentalAndCart = () => {
-   
+   if (
+  form.deliveryMethod === "delivery" &&
+  form.startDate < tomorrow
+) {
+  toast.error("Delivery is only available from the next day.");
+  return false;
+}
 
     if (!form.startDate) {
       toast.info("Select date");
@@ -641,9 +669,10 @@ return (
 
                       <input
                         name="startDate"
-                        value={form.startDate}
-                        onChange={handleChange}
-                        type="date"
+value={form.startDate}
+onChange={handleChange}
+type="date"
+min={minStartDate}
                         className="block h-[54px] w-full min-w-0 max-w-full appearance-none rounded-xl border border-[#C8BEAA] bg-white px-4 py-3 text-[#1F2933] outline-none"
                         required
                       />
