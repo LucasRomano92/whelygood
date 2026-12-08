@@ -318,7 +318,38 @@ if (
     if (end < start) {
       return res.status(400).json({ error: "End date must be after start date" });
     }
+// Validate rental accessories availability
+const requestedAccessories = [
+  {
+    selected: surfboardRack,
+    key: "surfboardRackEnabled",
+    label: "Surfboard Rack",
+  },
+  {
+    selected: childSeat,
+    key: "childSeatEnabled",
+    label: "Child Seat",
+  },
+  {
+    selected: rearBasket,
+    key: "rearBasketEnabled",
+    label: "Rear Basket",
+  },
+];
 
+for (const accessory of requestedAccessories) {
+  if (!accessory.selected) continue;
+
+  const setting = await Setting.findOne({
+    key: accessory.key,
+  });
+
+  if (setting && setting.value !== 1) {
+    return res.status(400).json({
+      error: `${accessory.label} is currently unavailable. Please refresh the booking page.`,
+    });
+  }
+}
     const isFiveHourRental = duration === "5hours";
 
 let totalDays = 0;

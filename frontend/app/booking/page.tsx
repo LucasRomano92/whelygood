@@ -42,6 +42,12 @@ function BookingContent() {
   const [step, setStep] = useState(1);
   const [loadingPayment, setLoadingPayment] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [accessoriesAvailability, setAccessoriesAvailability] =
+  useState({
+    surfboardRack: false,
+    childSeat: false,
+    rearBasket: false,
+  });
 const [termsOpen, setTermsOpen] = useState(false);
 
   const RACK_PRICES: Record<number, number> = {
@@ -89,6 +95,27 @@ const tomorrow = tomorrowDate.toISOString().split("T")[0];
 
 const minStartDate =
   form.deliveryMethod === "delivery" ? tomorrow : today;
+  useEffect(() => {
+  const fetchAccessories = async () => {
+    try {
+      const res = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL}/api/settings/accessories`,
+        { cache: "no-store" }
+      );
+
+      if (!res.ok) {
+        throw new Error("Failed to fetch accessories");
+      }
+
+      const data = await res.json();
+      setAccessoriesAvailability(data);
+    } catch (error) {
+      console.error("Error fetching accessories:", error);
+    }
+  };
+
+  fetchAccessories();
+}, []);
   const durationNumber =
   form.duration === "5hours" ? 0 : Number(form.duration);
   const isMultipleDays =
@@ -726,62 +753,46 @@ min={minStartDate}
                     </select>
                   </div>
 
-                <div className="space-y-3">
+<div className="space-y-3">
+  {([
+    { key: "surfboardRack", label: "Surfboard Rack" },
+    { key: "childSeat", label: "Child Seat" },
+    { key: "rearBasket", label: "Rear Basket" },
+  ] as const).map(({ key, label }) => (
+    <label
+      key={key}
+      className={`flex items-center gap-3 rounded-xl border border-[#C8BEAA] p-4 ${
+        accessoriesAvailability[key]
+          ? "cursor-pointer bg-white text-[#1F2933]"
+          : "cursor-not-allowed bg-[#F3F1EB] opacity-60"
+      }`}
+    >
+      <input
+        type="checkbox"
+        name={key}
+        checked={accessoriesAvailability[key] && form[key]}
+        onChange={handleChange}
+        disabled={!accessoriesAvailability[key]}
+        className="h-5 w-5"
+      />
 
-  <label className="flex items-center gap-3 rounded-xl border border-[#C8BEAA] bg-white p-4 text-[#1F2933]">
-    <input
-      type="checkbox"
-      name="surfboardRack"
-      checked={form.surfboardRack}
-      onChange={handleChange}
-      className="h-5 w-5"
-    />
+      <span>
+        <strong>{label}</strong>
 
-    <span>
-      <strong>Surfboard Rack</strong>
-      <br />
-      <span className="text-sm text-[#5B6470]">
-        +${accessoryPrice}
+        <br />
+
+        <span className="text-sm text-[#5B6470]">
+          +${accessoryPrice}
+        </span>
+
+        {!accessoriesAvailability[key] && (
+          <span className="mt-1 block text-xs font-semibold text-red-500">
+            Currently unavailable
+          </span>
+        )}
       </span>
-    </span>
-  </label>
-
-  <label className="flex items-center gap-3 rounded-xl border border-[#C8BEAA] bg-white p-4 text-[#1F2933]">
-    <input
-      type="checkbox"
-      name="childSeat"
-      checked={form.childSeat}
-      onChange={handleChange}
-      className="h-5 w-5"
-    />
-
-    <span>
-      <strong>Child Seat</strong>
-      <br />
-      <span className="text-sm text-[#5B6470]">
-        +${accessoryPrice}
-      </span>
-    </span>
-  </label>
-
-  <label className="flex items-center gap-3 rounded-xl border border-[#C8BEAA] bg-white p-4 text-[#1F2933]">
-    <input
-      type="checkbox"
-      name="rearBasket"
-      checked={form.rearBasket}
-      onChange={handleChange}
-      className="h-5 w-5"
-    />
-
-    <span>
-      <strong>Rear Basket</strong>
-      <br />
-      <span className="text-sm text-[#5B6470]">
-        +${accessoryPrice}
-      </span>
-    </span>
-  </label>
-
+    </label>
+  ))}
 </div>
 
                   {cart.length > 0 && (

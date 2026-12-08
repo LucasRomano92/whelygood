@@ -10,6 +10,15 @@ export default function AdminSettingsPage() {
   const [shippingPrice, setShippingPrice] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [accessories, setAccessories] = useState<{
+  surfboardRack: boolean;
+  childSeat: boolean;
+  rearBasket: boolean;
+} | null>(null);
+
+const [savingAccessory, setSavingAccessory] = useState<
+  string | null
+>(null);
 
   const API_URL = process.env.NEXT_PUBLIC_API_URL as string;
 
@@ -40,6 +49,26 @@ export default function AdminSettingsPage() {
     };
 
     fetchShipping();
+    const fetchAccessories = async () => {
+  try {
+    const res = await fetch(
+      `${API_URL}/api/settings/accessories`,
+      { cache: "no-store" }
+    );
+
+    if (!res.ok) {
+      throw new Error("Failed to fetch accessories");
+    }
+
+    const data = await res.json();
+    setAccessories(data);
+  } catch (error) {
+    console.error("Error fetching accessories:", error);
+    toast.error("Error fetching accessories");
+  }
+};
+
+fetchAccessories();
   }, [API_URL, router]);
 
   const handleSave = async () => {
@@ -77,7 +106,66 @@ export default function AdminSettingsPage() {
     }
   };
 
-  const handleLogout = () => {
+ 
+    const handleToggleAccessory = async (
+  accessory: "surfboardRack" | "childSeat" | "rearBasket"
+) => {
+  if (!accessories || savingAccessory) return;
+
+  const token = localStorage.getItem("token");
+
+  if (!token) {
+    router.push("/admin/login");
+    return;
+  }
+
+  const enabled = !accessories[accessory];
+
+  try {
+    setSavingAccessory(accessory);
+
+    const res = await fetch(
+      `${API_URL}/api/settings/accessories`,
+      {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          accessory,
+          enabled,
+        }),
+      }
+    );
+
+    if (res.status === 401) {
+      localStorage.removeItem("token");
+      router.push("/admin/login");
+      return;
+    }
+
+    if (!res.ok) {
+      throw new Error("Failed to update accessory");
+    }
+
+    setAccessories((prev) =>
+      prev ? { ...prev, [accessory]: enabled } : prev
+    );
+
+    toast.success(
+      enabled
+        ? "Accessory enabled successfully"
+        : "Accessory disabled successfully"
+    );
+  } catch (error) {
+    console.error(error);
+    toast.error("Error updating accessory");
+  } finally {
+    setSavingAccessory(null);
+  }
+};
+const handleLogout = () => {
     localStorage.removeItem("token");
     router.push("/admin/login");
   };
@@ -157,6 +245,78 @@ export default function AdminSettingsPage() {
             Current shipping price: ${shippingPrice} AUD
           </p>
         </div>
+        <div className="mt-12">
+  <h2 className="text-3xl font-bold">
+    Rental Accessories
+  </h2>
+
+  <p className="mt-3 text-white/60">
+    Manage accessory availability for rental bookings.
+  </p>
+
+  <div className="mt-6 space-y-4 rounded-2xl border border-white/10 bg-white/5 p-6 sm:p-8">
+
+    {accessories ? (
+      ([
+        { key: "surfboardRack", label: "Surfboard Rack" },
+        { key: "childSeat", label: "Child Seat" },
+        { key: "rearBasket", label: "Rear Basket" },
+      ] as const).map(({ key, label }) => (
+        <div
+          key={key}
+          className="flex items-center justify-between gap-4 rounded-xl border border-white/10 bg-black/30 p-4"
+        >
+          <div>
+            <p className="font-semibold text-white">
+              {label}
+            </p>
+
+            <p className={`mt-1 text-sm ${
+              accessories[key]
+                ? "text-green-400"
+                : "text-red-400"
+            }`}>
+              {accessories[key]
+                ? "Available"
+                : "Currently unavailable"}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-label={label}
+            aria-checked={accessories[key]}
+            onClick={() => handleToggleAccessory(key)}
+            disabled={savingAccessory !== null}
+            className={`relative h-7 w-12 shrink-0 rounded-full transition disabled:opacity-50 ${
+              accessories[key]
+                ? "bg-yellow-400"
+                : "bg-gray-600"
+            }`}
+          >
+            <span
+              className={`absolute left-1 top-1 h-5 w-5 rounded-full bg-white transition-transform ${
+                accessories[key]
+                  ? "translate-x-5"
+                  : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+      ))
+    ) : (
+      <p className="text-white/60">
+        Accessory settings unavailable.
+      </p>
+    )}
+
+    <p className="pt-2 text-sm text-white/50">
+      Changes are saved automatically.
+    </p>
+
+  </div>
+</div>
       </div>
     </main>
   );
