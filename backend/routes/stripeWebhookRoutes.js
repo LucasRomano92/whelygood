@@ -1,4 +1,5 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const Stripe = require("stripe");
 const { Resend } = require("resend");
 
@@ -290,6 +291,354 @@ const bookingDeliveryInfoHtml =
 
         return res.json({ received: true });
       }
+
+// =========================
+// SHOP CART PAYMENT
+// =========================
+
+if (metadata.type === "shop_cart") {
+  try {
+    // Only process confirmed payments
+    if (
+      session.payment_status !== "paid" &&
+      session.payment_status !== "no_payment_required"
+    ) {
+      return res.json({ received: true });
+    }
+
+    // Retrieve all purchased products from Stripe
+    const lineItems = await stripe.checkout.sessions
+      .listLineItems(session.id, {
+        limit: 100,
+        expand: ["data.price.product"],
+      })
+      .autoPagingToArray({ limit: 100 });
+
+    const items = lineItems.map((line) => {
+      const product = line.price?.product;
+
+      return {
+        bikeId: product?.metadata?.bikeId,
+        bikeName: product?.name || line.description,
+        quantity: line.quantity,
+        unitPrice: line.price.unit_amount / 100,
+        total: line.amount_subtotal / 100,
+      };
+    });
+
+    if (
+      !items.length ||
+      items.some(
+        (item) =>
+          !mongoose.isValidObjectId(item.bikeId) ||
+          !Number.isInteger(item.quantity) ||
+          item.quantity < 1
+      )
+    ) {
+      throw new Error("Invalid shop cart items");
+    }
+
+    const deliveryMethod = metadata.deliveryMethod || "pickup";
+    const deliveryAddress = metadata.deliveryAddress || "";
+    const shippingPrice = Number(metadata.shippingPrice || 0);
+
+    const shippingLabel =
+      metadata.shippingLabel ||
+      (deliveryMethod === "pickup"
+        ? "Local Pickup - Fully Assembled"
+        : "Free Delivery in a Box");
+
+    let order;
+
+    // Save order and update stock atomically
+    await mongoose.connection.transaction(async (dbSession) => {
+      const existingOrder = await Order.findOne({
+        stripeSessionId: session.id,
+      }).session(dbSession);
+
+      if (existingOrder) {
+        order = existingOrder;
+        return;
+      }
+
+      let stockAvailable = true;
+
+      // Check availability of every product
+      for (const item of items) {
+        const bike = await Bike.findById(
+          item.bikeId
+        ).session(dbSession);
+
+        if (
+          !bike ||
+          bike.category !== "shop" ||
+          Number(bike.stock) < item.quantity
+        ) {
+          stockAvailable = false;
+        }
+      }
+
+      // Deduct stock only if all products are available
+      if (stockAvailable) {
+        for (const item of items) {
+          const result = await Bike.updateOne(
+            {
+              _id: item.bikeId,
+              category: "shop",
+              stock: { $gte: item.quantity },
+            },
+            {
+              $inc: {
+                stock: -item.quantity,
+              },
+            },
+            {
+              session: dbSession,
+            }
+          );
+
+          if (result.modifiedCount !== 1) {
+            throw new Error("Unable to update product stock");
+          }
+        }
+      }
+
+      const totalItems = items.reduce(
+        (sum, item) => sum + item.quantity,
+        0
+      );
+
+      const createdOrders = await Order.create(
+        [
+          {
+            stripeSessionId: session.id,
+
+            stripePaymentIntentId:
+              typeof paymentIntent === "string"
+                ? paymentIntent
+                : paymentIntent?.id || "",
+
+            bikeId:
+              items.length === 1
+                ? items[0].bikeId
+                : undefined,
+
+            bikeName: items
+              .map(
+                (item) =>
+                  `${item.bikeName} x${item.quantity}`
+              )
+              .join(", "),
+
+            items,
+            totalItems,
+
+            customerName:
+              metadata.customerName || name,
+
+            customerEmail:
+              metadata.customerEmail || email,
+
+            customerPhone:
+              metadata.customerPhone || "",
+
+            subtotal:
+              (session.amount_subtotal || 0) / 100,
+
+            discountAmount:
+              (session.total_details?.amount_discount || 0) / 100,
+
+            amountTotal: total,
+
+            currency: session.currency || "aud",
+
+            deliveryMethod,
+            deliveryAddress,
+            shippingPrice,
+            shippingLabel,
+
+            shippingAddress:
+              deliveryMethod === "shipping"
+                ? {
+                    line1: deliveryAddress,
+                    country: "AU",
+                  }
+                : undefined,
+
+            paymentStatus: "paid",
+            status: "paid",
+
+            stockDeducted: stockAvailable,
+          },
+        ],
+        {
+          session: dbSession,
+        }
+      );
+
+      order = createdOrders[0];
+    });
+
+    console.log("SHOP CART ORDER SAVED:", order._id);
+
+    if (!order.stockDeducted) {
+      console.error(
+        "PAID ORDER REQUIRES MANUAL STOCK REVIEW:",
+        order._id
+      );
+    }
+
+    // Format prices
+    const formatMoney = (amount) =>
+      Number(amount || 0).toLocaleString("en-AU", {
+        style: "currency",
+        currency: "AUD",
+      });
+
+    // Purchased products
+    const itemsText = order.items
+      .map(
+        (item) =>
+          `${item.bikeName}
+Quantity: ${item.quantity}
+Unit price: ${formatMoney(item.unitPrice)}
+Total: ${formatMoney(item.total)}`
+      )
+      .join("\n\n");
+
+    const deliveryText =
+      order.deliveryMethod === "pickup"
+        ? `Local Pickup
+
+Our team will contact you when your order is ready for collection. Bikes are supplied fully assembled.`
+        : `Free Delivery in a Box
+
+Delivery address:
+${order.deliveryAddress}
+
+Bikes are delivered in a box and require assembly.`;
+
+    const paymentText = `
+Subtotal: ${formatMoney(order.subtotal)}
+Discount: ${formatMoney(order.discountAmount)}
+Shipping: FREE
+Total paid: ${formatMoney(order.amountTotal)}
+`;
+
+    // EMAIL TO OWNER
+    const ownerResult = await resend.emails.send(
+      {
+        from: "Wheely Good <orders@wheelygoodrides.com.au>",
+        to: process.env.OWNER_EMAIL,
+
+        subject: order.stockDeducted
+          ? "New paid order - Wheely Good"
+          : "ACTION REQUIRED: Paid order with insufficient stock",
+
+        text: `
+NEW PAID ORDER
+
+Order ID: ${order._id}
+
+CUSTOMER DETAILS
+
+Name: ${order.customerName}
+Email: ${order.customerEmail}
+Phone: ${order.customerPhone}
+
+PURCHASED PRODUCTS
+
+${itemsText}
+
+DELIVERY INFORMATION
+
+${deliveryText}
+
+PAYMENT
+
+${paymentText}
+
+STOCK
+
+${
+  order.stockDeducted
+    ? "Stock updated successfully."
+    : "Insufficient stock. Please contact the customer and arrange fulfilment or a refund."
+}
+        `,
+      },
+      {
+        idempotencyKey: `shop-owner-${session.id}`,
+      }
+    );
+
+    if (ownerResult.error) {
+      throw new Error(ownerResult.error.message);
+    }
+
+    console.log("OWNER SHOP EMAIL SENT");
+
+    // EMAIL TO CUSTOMER
+    const customerResult = await resend.emails.send(
+      {
+        from: "Wheely Good <orders@wheelygoodrides.com.au>",
+        to: order.customerEmail,
+
+        subject: order.stockDeducted
+          ? "Your order is confirmed - Wheely Good"
+          : "Your payment has been received - Wheely Good",
+
+        text: `
+Hi ${order.customerName},
+
+Thank you for shopping with Wheely Good!
+
+Your payment has been received successfully.
+
+YOUR ORDER
+
+${itemsText}
+
+DELIVERY INFORMATION
+
+${deliveryText}
+
+PAYMENT
+
+${paymentText}
+
+${
+  order.stockDeducted
+    ? "Our team will contact you shortly with the next steps."
+    : "Our team is reviewing product availability and will contact you shortly regarding your order."
+}
+
+Thank you for choosing Wheely Good!
+
+Wheely Good Team
+        `,
+      },
+      {
+        idempotencyKey: `shop-customer-${session.id}`,
+      }
+    );
+
+    if (customerResult.error) {
+      throw new Error(customerResult.error.message);
+    }
+
+    console.log("CUSTOMER SHOP EMAIL SENT");
+
+    return res.json({ received: true });
+
+  } catch (err) {
+    console.error("SHOP CART WEBHOOK ERROR:", err);
+
+    return res.status(500).json({
+      error: "Unable to process shop order",
+    });
+  }
+}
 
       // =========================
       // 🛒 SHOP ORDER PAYMENT

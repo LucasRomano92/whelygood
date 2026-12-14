@@ -129,123 +129,235 @@ router.post("/calculate-shop-shipping", async (req, res) => {
   }
 });
 
+
 router.post("/create-checkout-session", async (req, res) => {
   try {
     const {
-      bikeId,
-      deliveryMethod = "pickup",
+      items,
+      name,
+      email,
+      phone,
+      deliveryMethod,
       deliveryAddress = "",
-      lat,
-      lng,
+      suburb = "",
+      state = "",
+      postcode = "",
     } = req.body;
 
-    if (!bikeId) {
-      return res.status(400).json({ error: "bikeId is required" });
+    // Validate customer details
+    if (
+      typeof name !== "string" ||
+      !name.trim() ||
+      typeof email !== "string" ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      typeof phone !== "string" ||
+      !phone.trim()
+    ) {
+      return res.status(400).json({
+        error: "Please complete your contact details",
+      });
     }
 
-    const bike = await Bike.findById(bikeId);
-
-    if (!bike) {
-      return res.status(404).json({ error: "Bike not found" });
+    // Validate cart
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        error: "Your cart is empty",
+      });
     }
 
-    if (bike.category !== "shop") {
-      return res.status(400).json({ error: "This bike is not for sale" });
+    // Validate delivery method
+    if (!["pickup", "shipping"].includes(deliveryMethod)) {
+      return res.status(400).json({
+        error: "Invalid delivery method",
+      });
     }
 
-    let shippingPrice = 0;
-    let shippingLabel = "Local Pickup";
-    let deliveryEstimate = "Pickup from Wheely Good";
-    let distanceKm = 0;
-
-    if (deliveryMethod === "delivery") {
-      if (!deliveryAddress || lat === undefined || lng === undefined) {
+    // Validate shipping address
+    if (deliveryMethod === "shipping") {
+      if (
+        typeof deliveryAddress !== "string" ||
+        !deliveryAddress.trim() ||
+        typeof suburb !== "string" ||
+        !suburb.trim() ||
+        !["NSW", "QLD", "VIC", "SA", "WA", "TAS", "ACT", "NT"].includes(state) ||
+        !/^\d{4}$/.test(String(postcode))
+      ) {
         return res.status(400).json({
-          error: "Delivery address and coordinates are required",
+          error: "Please complete your shipping address",
+        });
+      }
+    }
+
+    // Both delivery options are free
+    const shippingPrice = 0;
+
+    const shippingLabel =
+      deliveryMethod === "pickup"
+        ? "Local Pickup - Fully Assembled"
+        : "Free Delivery in a Box";
+
+    const fullAddress =
+      deliveryMethod === "shipping"
+        ? `${deliveryAddress}, ${suburb}, ${state} ${postcode}, Australia`
+        : "";
+
+    // Merge duplicate products
+    const quantities = new Map();
+
+    for (const item of items) {
+      const bikeId = item?.bikeId;
+      const quantity = Number(item?.quantity);
+
+      if (
+        typeof bikeId !== "string" ||
+        !/^[a-fA-F0-9]{24}$/.test(bikeId) ||
+        !Number.isSafeInteger(quantity) ||
+        quantity < 1
+      ) {
+        return res.status(400).json({
+          error: "Invalid product or quantity",
         });
       }
 
-      const customerLat = Number(lat);
-      const customerLng = Number(lng);
+      const id = bikeId.toLowerCase();
 
-      if (Number.isNaN(customerLat) || Number.isNaN(customerLng)) {
-        return res.status(400).json({ error: "Invalid delivery coordinates" });
-      }
-
-      distanceKm = getDistanceKm(
-        WHEELY_GOOD_LOCATION.lat,
-        WHEELY_GOOD_LOCATION.lng,
-        customerLat,
-        customerLng
+      quantities.set(
+        id,
+        (quantities.get(id) || 0) + quantity
       );
-
-      const shipping = getShopShipping(distanceKm);
-
-      shippingPrice = shipping.shippingPrice;
-      shippingLabel = shipping.shippingLabel;
-      deliveryEstimate = shipping.deliveryEstimate;
     }
 
-    const lineItems = [
-      {
-        price_data: {
-          currency: "aud",
-          product_data: {
-            name: bike.name,
-            description: bike.model || bike.description,
-            images: bike.image ? [bike.image] : [],
-          },
-          unit_amount: Math.round(Number(bike.price) * 100),
-        },
-        quantity: 1,
-      },
-    ];
+    if (quantities.size > 100) {
+      return res.status(400).json({
+        error: "Too many different products in your cart",
+      });
+    }
 
-    if (shippingPrice > 0) {
+    const lineItems = [];
+
+    // Validate products, prices and stock
+    for (const [bikeId, quantity] of quantities) {
+      const bike = await Bike.findById(bikeId);
+
+      if (!bike) {
+        return res.status(404).json({
+          error: "Product not found",
+        });
+      }
+
+      if (
+        bike.category !== "shop" ||
+        bike.isActive !== true
+      ) {
+        return res.status(400).json({
+          error: `${bike.name} is not available for sale`,
+        });
+      }
+
+      if (
+        !Number.isSafeInteger(quantity) ||
+        !Number.isFinite(Number(bike.stock)) ||
+        Number(bike.stock) < quantity
+      ) {
+        return res.status(409).json({
+          error: `Not enough stock available for ${bike.name}`,
+        });
+      }
+
+      const price = Number(bike.price);
+      const unitAmount = Math.round(price * 100);
+
+      if (
+        !Number.isFinite(price) ||
+        !Number.isSafeInteger(unitAmount) ||
+        unitAmount <= 0
+      ) {
+        return res.status(400).json({
+          error: `Invalid price for ${bike.name}`,
+        });
+      }
+
       lineItems.push({
         price_data: {
           currency: "aud",
           product_data: {
-            name: shippingLabel,
-            description: deliveryEstimate,
+            name: bike.name,
+
+            ...(bike.image
+              ? { images: [bike.image] }
+              : {}),
+
+            metadata: {
+              bikeId: bike._id.toString(),
+            },
           },
-          unit_amount: Math.round(Number(shippingPrice) * 100),
+
+          unit_amount: unitAmount,
         },
-        quantity: 1,
+
+        quantity,
       });
     }
 
+    const metadata = {
+      type: "shop_cart",
+
+      customerName: name.trim(),
+      customerEmail: email.trim(),
+      customerPhone: phone.trim(),
+
+      deliveryMethod,
+      deliveryAddress: fullAddress,
+
+      shippingPrice: String(shippingPrice),
+      shippingLabel,
+    };
+
+    if (
+      Object.values(metadata).some(
+        (value) => value.length > 500
+      )
+    ) {
+      return res.status(400).json({
+        error: "Customer or delivery details are too long",
+      });
+    }
+
+    // Create Stripe Checkout session
     const session = await stripe.checkout.sessions.create({
       payment_method_types: ["card"],
+
       mode: "payment",
+
+      customer_email: email.trim(),
+
       line_items: lineItems,
+
       allow_promotion_codes: true,
 
-      metadata: {
-        type: "shop",
-        bikeId: bike._id.toString(),
-        bikeName: bike.name,
-        deliveryMethod,
-        deliveryAddress,
-        distanceKm: String(Number(distanceKm.toFixed(1))),
-        shippingPrice: String(shippingPrice),
-        shippingLabel,
-        deliveryEstimate,
-      },
+      metadata,
 
-      success_url: `${process.env.FRONTEND_URL}/success`,
-      cancel_url: `${process.env.FRONTEND_URL}/shop`,
+      success_url:
+        `${process.env.FRONTEND_URL}/success?type=shop&session_id={CHECKOUT_SESSION_ID}`,
+
+      cancel_url:
+        `${process.env.FRONTEND_URL}/shop/cart`,
     });
 
-    res.status(200).json({ url: session.url });
+    return res.status(200).json({
+      url: session.url,
+    });
+
   } catch (error) {
-    console.error("Stripe checkout error:", error);
-    res.status(500).json({
-      error: "Error creating checkout session",
-      details: error.message,
+    console.error("Stripe shop checkout error:", error);
+
+    return res.status(500).json({
+      error: "Error creating shop checkout session",
     });
   }
 });
+
+
 
 router.post("/create-booking-checkout", async (req, res) => {
   try {
@@ -631,6 +743,55 @@ res.status(200).json({ url: session.url });
     res.status(500).json({
       error: "Error creating booking checkout session",
       details: error.message,
+    });
+  }
+});
+
+router.get("/verify-shop-payment/:sessionId", async (req, res) => {
+  try {
+    const { sessionId } = req.params;
+
+    if (!sessionId || !sessionId.startsWith("cs_")) {
+      return res.status(400).json({
+        verified: false,
+        error: "Invalid session ID",
+      });
+    }
+
+    const session =
+      await stripe.checkout.sessions.retrieve(sessionId);
+
+    if (session.metadata?.type !== "shop_cart") {
+      return res.status(400).json({
+        verified: false,
+        error: "Invalid checkout type",
+      });
+    }
+
+    const paid =
+      session.status === "complete" &&
+      (
+        session.payment_status === "paid" ||
+        session.payment_status === "no_payment_required"
+      );
+
+    if (!paid) {
+      return res.json({
+        verified: false,
+      });
+    }
+
+    return res.json({
+      verified: true,
+      paymentStatus: session.payment_status,
+    });
+
+  } catch (error) {
+    console.error("SHOP PAYMENT VERIFICATION ERROR:", error);
+
+    return res.status(500).json({
+      verified: false,
+      error: "Unable to verify payment",
     });
   }
 });

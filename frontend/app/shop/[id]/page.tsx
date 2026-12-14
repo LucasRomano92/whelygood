@@ -1,5 +1,6 @@
+
 import BikeGallery from "@/components/BikeGallery";
-import BikeActions from "@/components/BikeActions";
+import ShopBikeActions from "@/components/ShopBikeActions";
 
 type Bike = {
   _id: string;
@@ -8,6 +9,7 @@ type Bike = {
   description: string;
   price: number;
   image: string;
+  stock: number;
   galleryImages?: string[];
   videoUrl?: string;
   features?: string[];
@@ -15,9 +17,12 @@ type Bike = {
 };
 
 async function getBike(id: string): Promise<Bike | null> {
-  const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/bikes/${id}`, {
-    cache: "no-store",
-  });
+  const res = await fetch(
+    `${process.env.NEXT_PUBLIC_API_URL}/bikes/${id}`,
+    {
+      cache: "no-store",
+    }
+  );
 
   if (!res.ok) return null;
 
@@ -44,6 +49,7 @@ export default async function ShopBikeDetailPage({
   return (
     <main className="min-h-screen bg-black px-6 py-16 text-white md:px-10">
       <div className="mx-auto grid max-w-6xl gap-10 md:grid-cols-2">
+
         <BikeGallery
           mainImage={bike.image}
           galleryImages={bike.galleryImages}
@@ -55,9 +61,13 @@ export default async function ShopBikeDetailPage({
             {bike.model}
           </p>
 
-          <h1 className="mt-3 text-4xl font-bold uppercase">{bike.name}</h1>
+          <h1 className="mt-3 text-4xl font-bold uppercase">
+            {bike.name}
+          </h1>
 
-          <p className="mt-4 text-2xl font-semibold">${bike.price}</p>
+          <p className="mt-4 text-2xl font-semibold">
+            ${bike.price.toLocaleString("en-AU")}
+          </p>
 
           <p className="mt-6 leading-7 text-neutral-300">
             {bike.description}
@@ -73,13 +83,26 @@ export default async function ShopBikeDetailPage({
             </ul>
           )}
 
-          <BikeActions bikeId={bike._id} category="shop" />
+          <ShopBikeActions
+            bike={{
+              _id: bike._id,
+              name: bike.name,
+              price: bike.price,
+              image: bike.image,
+              stock: bike.stock,
+            }}
+          />
 
           {bike.videoUrl && (
             <div className="mt-8">
-              <video src={bike.videoUrl} controls className="w-full rounded-xl" />
+              <video
+                src={bike.videoUrl}
+                controls
+                className="w-full rounded-xl"
+              />
             </div>
           )}
+
         </div>
       </div>
     </main>

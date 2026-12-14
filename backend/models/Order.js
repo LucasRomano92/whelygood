@@ -1,4 +1,40 @@
+
 const mongoose = require("mongoose");
+
+const orderItemSchema = new mongoose.Schema(
+  {
+    bikeId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Bike",
+      required: true,
+    },
+
+    bikeName: {
+      type: String,
+      required: true,
+    },
+
+    quantity: {
+      type: Number,
+      required: true,
+      min: 1,
+      validate: Number.isInteger,
+    },
+
+    unitPrice: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+
+    total: {
+      type: Number,
+      required: true,
+      min: 0,
+    },
+  },
+  { _id: false }
+);
 
 const orderSchema = new mongoose.Schema(
   {
@@ -7,6 +43,13 @@ const orderSchema = new mongoose.Schema(
       required: true,
       unique: true,
     },
+
+    stripePaymentIntentId: {
+      type: String,
+      default: "",
+    },
+
+    // Legacy fields - previous orders
 
     bikeId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -18,6 +61,20 @@ const orderSchema = new mongoose.Schema(
       required: true,
     },
 
+    // Shopping cart
+
+    items: {
+      type: [orderItemSchema],
+      default: [],
+    },
+
+    totalItems: {
+      type: Number,
+      default: 1,
+    },
+
+    // Customer details
+
     customerName: {
       type: String,
       required: true,
@@ -26,6 +83,28 @@ const orderSchema = new mongoose.Schema(
     customerEmail: {
       type: String,
       required: true,
+    },
+
+    customerPhone: {
+      type: String,
+      default: "",
+    },
+
+    // Payment details
+
+    subtotal: {
+      type: Number,
+      min: 0,
+    },
+
+    discountAmount: {
+      type: Number,
+      default: 0,
+    },
+
+    shippingPrice: {
+      type: Number,
+      default: 0,
     },
 
     amountTotal: {
@@ -38,6 +117,23 @@ const orderSchema = new mongoose.Schema(
       default: "aud",
     },
 
+    // Delivery details
+
+    deliveryMethod: {
+      type: String,
+      enum: ["pickup", "shipping", "delivery"],
+    },
+
+    shippingLabel: {
+      type: String,
+      default: "",
+    },
+
+    deliveryAddress: {
+      type: String,
+      default: "",
+    },
+
     shippingAddress: {
       line1: String,
       line2: String,
@@ -47,11 +143,37 @@ const orderSchema = new mongoose.Schema(
       country: String,
     },
 
-    status: {
+    // Payment status
+
+    paymentStatus: {
       type: String,
-      enum: ["paid", "pending", "shipped", "delivered", "cancelled"],
-      default: "paid",
+      enum: ["pending", "paid", "failed", "refunded"],
+      default: "pending",
     },
+
+    // Stock control
+
+    stockDeducted: {
+      type: Boolean,
+      default: false,
+    },
+
+    // Order status
+
+    status: {
+  type: String,
+  enum: [
+    "paid",
+    "pending",
+    "processing",
+    "ready_for_pickup",
+    "collected",
+    "shipped",
+    "delivered",
+    "cancelled",
+  ],
+  default: "paid",
+},
   },
   { timestamps: true }
 );
