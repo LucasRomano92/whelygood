@@ -33,7 +33,7 @@ export default function Footer() {
             </a>
 
             <a
-              href="https://wa.me/61400000000"
+              href="https://wa.me/61494879330"
               target="_blank"
               rel="noopener noreferrer"
               className="flex w-fit items-center gap-3 transition hover:text-green-400"
