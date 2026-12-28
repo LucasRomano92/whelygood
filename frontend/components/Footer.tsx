@@ -39,7 +39,7 @@ export default function Footer() {
               className="flex w-fit items-center gap-3 transition hover:text-green-400"
             >
               <FaWhatsapp size={18} />
-              +61493786925
+              +61494879330
             </a>
 
             <a
